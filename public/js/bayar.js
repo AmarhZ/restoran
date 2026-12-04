@@ -31,7 +31,7 @@
   function summary(o) {
     return `<div class="panel">
       <h2>Rincian pesanan</h2>
-      <p class="muted" style="margin:0 0 12px">Kode <strong>${esc(shortCode(o))}</strong> · atas nama ${esc(o.customer.name)}${o.customer.table ? ` · meja ${esc(o.customer.table)}` : ''}</p>
+      <p class="muted" style="margin:0 0 12px">Kode <strong>${esc(shortCode(o))}</strong>${o.branch ? ` · ${esc(o.branch.name)}` : ''} · atas nama ${esc(o.customer.name)}${o.customer.table ? ` · meja ${esc(o.customer.table)}` : ''}</p>
       ${o.items.map(i => `<div class="sum-line"><span>${i.qty}× ${esc(i.name)}${i.note ? `<br><small class="muted">${esc(i.note)}</small>` : ''}</span><span>${rp(i.price * i.qty)}</span></div>`).join('')}
       <div class="sum-line"><span>Subtotal</span><span>${rp(o.subtotal)}</span></div>
       ${o.tax > 0 ? `<div class="sum-line"><span>Pajak ${esc(o.taxPercent)}%</span><span>${rp(o.tax)}</span></div>` : ''}

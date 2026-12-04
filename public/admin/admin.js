@@ -29,12 +29,12 @@
   ];
 
   let token = sessionStorage.getItem('ws_admin') || '';
-  let orders = [], menu = [], settings = null;
+  let orders = [], menu = [], branches = [], settings = null;
+  let branchFilter = 'all';
   let filter = 'active';
   let knownClaims = null; // id pesanan yang sudah pernah terlihat mengaku sudah bayar
   let fresh = new Set();
   let pollTimer;
-  let map, marker, circle;
 
   async function API(path, opts = {}) {
     const res = await fetch('/api/admin' + path, {
@@ -124,7 +124,6 @@
   function setTab(name) {
     $$('.side-nav button').forEach(b => b.setAttribute('aria-current', b.dataset.tab === name ? 'page' : 'false'));
     $$('.tab').forEach(t => { t.hidden = t.id !== 'tab-' + name; });
-    if (name === 'settings') initMap();
   }
   $$('.side-nav button').forEach(b => b.addEventListener('click', () => setTab(b.dataset.tab)));
 
@@ -146,24 +145,37 @@
     } catch { /* browser memblokir audio sebelum ada interaksi */ }
   }
 
+  const scoped = () => (branchFilter === 'all' ? orders : orders.filter(o => o.branch && o.branch.code === branchFilter));
+
+  function renderBranchFilter() {
+    const wrap = $('#branch-filter-wrap'), sel = $('#branch-filter');
+    wrap.hidden = branches.length < 2;
+    if (branchFilter !== 'all' && !branches.some(b => b.code === branchFilter)) branchFilter = 'all';
+    sel.innerHTML = `<option value="all">Semua cabang</option>` + branches.map(b => `<option value="${esc(b.code)}">${esc(b.name)}</option>`).join('');
+    sel.value = branchFilter;
+  }
+  $('#branch-filter').addEventListener('change', e => { branchFilter = e.target.value; renderOrders(); });
+
   function renderStats() {
+    const all = orders, orders_ = scoped();
     const today = new Date().toDateString();
     const paidStatuses = ['paid', 'preparing', 'ready', 'completed'];
-    const todays = orders.filter(o => new Date(o.createdAt).toDateString() === today && paidStatuses.includes(o.status));
+    const todays = orders_.filter(o => new Date(o.createdAt).toDateString() === today && paidStatuses.includes(o.status));
     const revenue = todays.reduce((a, o) => a + o.total, 0);
-    const active = orders.filter(o => ['paid', 'preparing', 'ready'].includes(o.status)).length;
+    const active = orders_.filter(o => ['paid', 'preparing', 'ready'].includes(o.status)).length;
     $('#stats').innerHTML = `
       <div class="stat"><b>${active}</b><span>Perlu diproses</span></div>
       <div class="stat"><b>${todays.length}</b><span>Pesanan dibayar hari ini</span></div>
       <div class="stat"><b>${rp(revenue)}</b><span>Pendapatan hari ini</span></div>`;
     const badge = $('#orders-badge');
-    const claims = orders.filter(o => o.status === 'pending_payment' && o.payment.claimedAt).length;
-    badge.textContent = active + claims; badge.hidden = active + claims === 0;
+    const nActive = all.filter(o => ['paid', 'preparing', 'ready'].includes(o.status)).length;
+    const claims = all.filter(o => o.status === 'pending_payment' && o.payment.claimedAt).length;
+    badge.textContent = nActive + claims; badge.hidden = nActive + claims === 0;
   }
 
   function renderFilters() {
     $('#filters').innerHTML = FILTERS.map(f => {
-      const n = orders.filter(f.test).length;
+      const n = scoped().filter(f.test).length;
       return `<button class="chip${f.id === 'confirm' && n > 0 ? ' alert' : ''}" role="tab" aria-selected="${f.id === filter}" data-f="${f.id}">${f.label} (${n})</button>`;
     }).join('');
   }
@@ -171,12 +183,12 @@
   function renderOrders() {
     renderStats(); renderFilters();
     const f = FILTERS.find(x => x.id === filter);
-    let list = orders.filter(f.test);
+    let list = scoped().filter(f.test);
     if (f.id === 'confirm') list = [...list].sort((a, b) => new Date(a.payment.claimedAt) - new Date(b.payment.claimedAt));
     const root = $('#orders-list');
     if (!list.length) {
-      root.innerHTML = orders.length
-        ? `<div class="empty">${ART}<strong>Tidak ada pesanan di tab ini</strong><p>Ada ${orders.length} pesanan di tab lain.</p><div class="empty-act"><button class="btn primary" type="button" data-f="all">Lihat semua pesanan</button></div></div>`
+      root.innerHTML = scoped().length
+        ? `<div class="empty">${ART}<strong>Tidak ada pesanan di tab ini</strong><p>Ada ${scoped().length} pesanan di tab lain.</p><div class="empty-act"><button class="btn primary" type="button" data-f="all">Lihat semua pesanan</button></div></div>`
         : `<div class="empty">${ART}<strong>Belum ada pesanan masuk</strong><p>Halaman ini memperbarui diri sendiri. Begitu pelanggan memesan, pesanannya muncul di sini dan kamu mendengar bunyi pemberitahuan.</p><div class="empty-act"><a class="btn primary" href="/" target="_blank" rel="noopener">Buka halaman pelanggan</a><button class="btn" type="button" data-go="settings">Cek pengaturan</button></div></div>`;
       return;
     }
@@ -188,7 +200,7 @@
           <div>
             <div class="order-code">${esc(o.id.slice(-6))}</div>
             <div class="order-meta">${esc(o.customer.name)}${o.customer.table ? ` · Meja ${esc(o.customer.table)}` : ''}${o.phone ? ` · ${esc(o.phone)}` : ''}</div>
-            <div class="order-meta">${esc(timeFmt(o.createdAt))}${o.distance != null ? ` · ${esc(o.distance)} m dari restoran` : ''} · QRIS</div>
+            <div class="order-meta">${o.branch ? `<strong>${esc(o.branch.name)}</strong> · ` : ''}${esc(timeFmt(o.createdAt))} · QRIS</div>
           </div>
           <span class="pill ${esc(o.status)}">${esc(STATUS_LABEL[o.status] || o.status)}</span>
         </div>
@@ -264,7 +276,7 @@
     const rows = [...menu].sort((a, b) => a.category.localeCompare(b.category) || a.name.localeCompare(b.name));
     $('#menu-rows').innerHTML = rows.length ? rows.map(m => `
       <tr>
-        <td class="em" aria-hidden="true">${esc(m.emoji || '🍽️')}</td>
+        <td class="em" aria-hidden="true">${m.photo ? `<img class="mthumb" src="${esc(m.photo)}" alt="" loading="lazy">` : esc(m.emoji || '🍽️')}</td>
         <td><strong>${esc(m.name)}</strong><span class="sub">${esc(m.desc || '')}</span></td>
         <td>${esc(CAT_LABEL[m.category] || m.category)}</td>
         <td class="r">${rp(m.price)}</td>
@@ -276,6 +288,41 @@
 
   const dlg = $('#menu-dialog');
   let editingId = null;
+  let photoId = '', photoUrl = '';
+
+  // Kecilkan foto di browser (maks. 900 px, WebP atau JPEG) supaya ringan disimpan dan dimuat pelanggan.
+  async function shrink(file, max = 900) {
+    const url = URL.createObjectURL(file);
+    try {
+      const img = await new Promise((ok, no) => { const i = new Image(); i.onload = () => ok(i); i.onerror = () => no(new Error('Gambar tidak bisa dibaca.')); i.src = url; });
+      const k = Math.min(1, max / Math.max(img.naturalWidth, img.naturalHeight));
+      const c = document.createElement('canvas');
+      c.width = Math.max(1, Math.round(img.naturalWidth * k)); c.height = Math.max(1, Math.round(img.naturalHeight * k));
+      c.getContext('2d').drawImage(img, 0, 0, c.width, c.height);
+      let out = c.toDataURL('image/webp', 0.82);
+      if (!out.startsWith('data:image/webp')) out = c.toDataURL('image/jpeg', 0.85);
+      return out;
+    } finally { URL.revokeObjectURL(url); }
+  }
+  function renderPhoto() {
+    $('#m-photo-prev').innerHTML = photoUrl ? `<img src="${esc(photoUrl)}" alt="">` : `<span>${esc($('#m-emoji').value || '🍽️')}</span>`;
+    $('#m-photo-del').hidden = !photoId;
+    $('#m-photo-btn').textContent = photoId ? 'Ganti foto' : 'Pilih foto';
+  }
+  $('#m-emoji').addEventListener('input', () => { if (!photoUrl) renderPhoto(); });
+  $('#m-photo').addEventListener('change', async e => {
+    const file = e.target.files[0]; e.target.value = '';
+    if (!file) return;
+    if (!/^image\/(png|jpeg|webp)$/.test(file.type)) return toast('File harus PNG, JPG, atau WebP.', true);
+    if (file.size > 15 * 1024 * 1024) return toast('Ukuran foto terlalu besar (maks. 15 MB).', true);
+    const hint = $('#m-photo-hint'); const old = hint.textContent; hint.textContent = 'Mengunggah…';
+    try {
+      const r = await API('/media', { method: 'POST', body: { image: await shrink(file) } });
+      photoId = r.id; photoUrl = r.url; renderPhoto();
+    } catch (ex) { toast(ex.message, true); }
+    hint.textContent = old;
+  });
+  $('#m-photo-del').addEventListener('click', () => { photoId = ''; photoUrl = ''; renderPhoto(); });
   function openMenuDialog(m) {
     editingId = m ? m.id : null;
     $('#menu-dialog-title').textContent = m ? 'Ubah menu' : 'Tambah menu';
@@ -284,7 +331,9 @@
     $('#m-cat').value = m ? m.category : 'makanan';
     $('#m-price').value = m ? m.price : '';
     $('#m-emoji').value = m ? m.emoji || '' : '';
-    $('#m-img').value = m ? m.imageUrl || '' : '';
+    photoId = m ? m.image || '' : '';
+    photoUrl = m ? m.photo || '' : '';
+    renderPhoto();
     $('#m-avail').checked = m ? !!m.available : true;
     $('#menu-err').hidden = true;
     dlg.showModal();
@@ -296,7 +345,7 @@
     e.preventDefault();
     const body = {
       name: $('#m-name').value, desc: $('#m-desc').value, category: $('#m-cat').value,
-      price: Number($('#m-price').value), emoji: $('#m-emoji').value, imageUrl: $('#m-img').value,
+      price: Number($('#m-price').value), emoji: $('#m-emoji').value, image: photoId,
       available: $('#m-avail').checked
     };
     try {
@@ -322,52 +371,68 @@
     catch (ex) { t.checked = !t.checked; toast(ex.message, true); }
   });
 
+  // ---------- Cabang ----------
+  const bdlg = $('#branch-dialog');
+  let editingBranch = null;
+  const branchLink = code => `${location.origin}/?cabang=${encodeURIComponent(code || 'kode')}`;
+  function renderBranches() {
+    $('#branch-list').innerHTML = branches.map(b => `
+      <article class="branch">
+        <div>
+          <h2>${esc(b.name)} <span class="pill ${b.open ? 'paid' : 'cancelled'}">${b.open ? 'Buka' : 'Tutup'}</span></h2>
+          <p class="muted">${esc(b.address || 'Alamat belum diisi')}${b.hours ? ` · ${esc(b.hours)}` : ''}</p>
+          <p class="hint">Tautan pelanggan (cetak jadi QR di meja): <a href="${esc(branchLink(b.code))}" target="_blank" rel="noopener">${esc(branchLink(b.code))}</a> · ${b.orders} pesanan</p>
+        </div>
+        <div class="acts"><button class="btn small" data-bedit="${esc(b.id)}">Ubah</button><button class="btn small danger" data-bdel="${esc(b.id)}">Hapus</button></div>
+      </article>`).join('');
+    renderBranchFilter();
+  }
+  async function loadBranches() { branches = await API('/branches'); renderBranches(); }
+  function openBranchDialog(b) {
+    editingBranch = b ? b.id : null;
+    $('#branch-dialog-title').textContent = b ? 'Ubah cabang' : 'Tambah cabang';
+    $('#b-name').value = b ? b.name : ''; $('#b-code').value = b ? b.code : '';
+    $('#b-address').value = b ? b.address || '' : ''; $('#b-hours').value = b ? b.hours || '' : '';
+    $('#b-open').checked = b ? !!b.open : true;
+    $('#b-link').textContent = 'Tautan: ' + branchLink(b ? b.code : '');
+    $('#branch-err').hidden = true;
+    bdlg.showModal(); $('#b-name').focus();
+  }
+  $('#b-code').addEventListener('input', e => { $('#b-link').textContent = 'Tautan: ' + branchLink(e.target.value.trim().toLowerCase()); });
+  $('#add-branch').addEventListener('click', () => openBranchDialog(null));
+  $('#branch-cancel').addEventListener('click', () => bdlg.close());
+  $('#branch-form').addEventListener('submit', async e => {
+    e.preventDefault();
+    const body = { name: $('#b-name').value, code: $('#b-code').value, address: $('#b-address').value, hours: $('#b-hours').value, open: $('#b-open').checked };
+    try {
+      if (editingBranch) await API('/branches/' + encodeURIComponent(editingBranch), { method: 'PUT', body });
+      else await API('/branches', { method: 'POST', body });
+      bdlg.close(); await loadBranches(); toast('Cabang disimpan.');
+    } catch (ex) { const er = $('#branch-err'); er.textContent = ex.message; er.hidden = false; }
+  });
+  $('#branch-list').addEventListener('click', async e => {
+    const ed = e.target.closest('[data-bedit]'), del = e.target.closest('[data-bdel]');
+    if (ed) openBranchDialog(branches.find(b => b.id === ed.dataset.bedit));
+    if (del) {
+      const b = branches.find(x => x.id === del.dataset.bdel);
+      if (!b || !confirm(`Hapus ${b.name}? Pesanan lama tetap tersimpan, tetapi tautan cabang ini tidak berlaku lagi.`)) return;
+      try { await API('/branches/' + encodeURIComponent(b.id), { method: 'DELETE' }); await loadBranches(); toast('Cabang dihapus.'); }
+      catch (ex) { toast(ex.message, true); }
+    }
+  });
+  // Kode cabang yang diubah memutus tautan lama; beri tahu lewat teks bantuan di dialog.
+
   // ---------- Pengaturan ----------
   function fillSettings() {
     const s = settings;
-    $('#s-lat').value = s.lat; $('#s-lng').value = s.lng;
-    $('#s-radius').value = s.radius; $('#s-acc').value = s.maxAccuracy;
-    $('#s-geo').checked = s.geofenceEnabled; $('#s-open').checked = s.open;
+    $('#s-open').checked = s.open;
     $('#s-name-in').value = s.name; $('#s-tagline').value = s.tagline || '';
-    $('#s-address').value = s.address || ''; $('#s-hours').value = s.hours || '';
     $('#s-tax').value = s.taxPercent;
     $('#s-name').textContent = s.name;
     document.title = `Admin — ${s.name}`;
     $('#s-merchant').value = s.qrisMerchant || '';
     renderQris();
   }
-
-  function initMap() {
-    if (!window.L || !settings) return;
-    const lat = Number($('#s-lat').value) || settings.lat, lng = Number($('#s-lng').value) || settings.lng;
-    if (map) { setTimeout(() => map.invalidateSize(), 50); return; }
-    map = L.map('map').setView([lat, lng], 17);
-    L.tileLayer('https://tile.openstreetmap.org/{z}/{x}/{y}.png', { maxZoom: 19, attribution: '&copy; OpenStreetMap' }).addTo(map);
-    marker = L.marker([lat, lng], { draggable: true }).addTo(map);
-    circle = L.circle([lat, lng], { radius: Number($('#s-radius').value) || settings.radius, color: '#2c365a', fillColor: '#c4bcb0', fillOpacity: 0.18, weight: 2 }).addTo(map);
-    const setPoint = ll => { marker.setLatLng(ll); circle.setLatLng(ll); $('#s-lat').value = ll.lat.toFixed(6); $('#s-lng').value = ll.lng.toFixed(6); };
-    marker.on('dragend', () => setPoint(marker.getLatLng()));
-    map.on('click', e => setPoint(e.latlng));
-    map.fitBounds(circle.getBounds(), { padding: [30, 30] });
-    setTimeout(() => map.invalidateSize(), 80);
-  }
-  function syncFromInputs() {
-    if (!map) return;
-    const lat = Number($('#s-lat').value), lng = Number($('#s-lng').value), r = Number($('#s-radius').value);
-    if (Number.isFinite(lat) && Number.isFinite(lng) && Math.abs(lat) <= 90 && Math.abs(lng) <= 180) { marker.setLatLng([lat, lng]); circle.setLatLng([lat, lng]); }
-    if (Number.isFinite(r) && r > 0) { circle.setRadius(r); map.fitBounds(circle.getBounds(), { padding: [30, 30] }); }
-  }
-  ['#s-lat', '#s-lng', '#s-radius'].forEach(s => $(s).addEventListener('change', syncFromInputs));
-
-  $('#use-me').addEventListener('click', () => {
-    if (!navigator.geolocation) return toast('Browser tidak mendukung lokasi.', true);
-    navigator.geolocation.getCurrentPosition(p => {
-      $('#s-lat').value = p.coords.latitude.toFixed(6); $('#s-lng').value = p.coords.longitude.toFixed(6);
-      syncFromInputs();
-      if (map) map.setView([p.coords.latitude, p.coords.longitude], 18);
-      toast('Titik pusat dipindahkan ke lokasimu. Tekan Simpan untuk menerapkan.');
-    }, () => toast('Tidak bisa membaca lokasi. Izinkan akses lokasi atau klik peta.', true), { enableHighAccuracy: true, timeout: 15000 });
-  });
 
   $('#settings-form').addEventListener('submit', async e => {
     e.preventDefault();
@@ -376,16 +441,13 @@
       settings = await API('/settings', {
         method: 'PUT',
         body: {
-          lat: Number($('#s-lat').value), lng: Number($('#s-lng').value),
-          radius: Number($('#s-radius').value), maxAccuracy: Number($('#s-acc').value),
-          geofenceEnabled: $('#s-geo').checked, open: $('#s-open').checked,
+          open: $('#s-open').checked,
           name: $('#s-name-in').value, tagline: $('#s-tagline').value,
-          address: $('#s-address').value, hours: $('#s-hours').value,
           taxPercent: Number($('#s-tax').value),
           qrisMerchant: $('#s-merchant').value
         }
       });
-      fillSettings(); syncFromInputs();
+      fillSettings();
       msg.className = 'notice ok'; msg.textContent = 'Pengaturan disimpan.'; msg.hidden = false;
       setTimeout(() => { msg.hidden = true; }, 3000);
     } catch (ex) { msg.className = 'notice bad'; msg.textContent = ex.message; msg.hidden = false; }
@@ -429,7 +491,7 @@
       loadAccountMode();
       settings = await API('/settings');
       fillSettings();
-      await Promise.all([loadMenu(), loadOrders(true)]);
+      await Promise.all([loadMenu(), loadBranches(), loadOrders(true)]);
     } catch (e) { /* 401 sudah ditangani logout() */ }
   }
 

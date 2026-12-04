@@ -7,115 +7,108 @@
   <meta name="description" content="Pesan makanan, minuman, dan snack langsung dari ponselmu. Bayar dengan QRIS.">
   <link rel="preconnect" href="https://fonts.googleapis.com">
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
-  <link href="https://fonts.googleapis.com/css2?family=Cormorant+Garamond:ital,wght@0,500;0,600;1,500;1,600&family=DM+Sans:wght@400;500;600;700&display=swap" rel="stylesheet">
+  <link href="https://fonts.googleapis.com/css2?family=Cormorant+Garamond:ital,wght@0,600;0,700;1,600;1,700&family=DM+Sans:wght@500;600;700;800&display=swap" rel="stylesheet">
   <link rel="stylesheet" href="/css/site.css">
   <link rel="stylesheet" href="/css/shell.css">
+  <link rel="stylesheet" href="/css/bold.css">
 </head>
 <body>
-  <div class="shell">
+  <div class="page">
 
-    <!-- Sidebar -->
-    <aside class="side">
-      <a class="brand" href="/"><span class="mark" aria-hidden="true"></span><span id="brand-name">Warung Senja</span></a>
-
-      <nav class="side-nav" aria-label="Navigasi utama">
-        <a href="#menu" aria-current="true"><svg viewBox="0 0 24 24" aria-hidden="true"><rect x="4" y="4" width="7" height="7" rx="1.5"/><rect x="13" y="4" width="7" height="7" rx="1.5"/><rect x="4" y="13" width="7" height="7" rx="1.5"/><rect x="13" y="13" width="7" height="7" rx="1.5"/></svg>Menu</a>
-        <a href="#cara"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M9 6h11M9 12h11M9 18h11M4.5 6h.01M4.5 12h.01M4.5 18h.01"/></svg>Cara pesan</a>
-        <a href="#info"><svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="M12 11v6M12 7.5v.01"/></svg>Info restoran</a>
-        <a href="#" id="nav-order" hidden><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 3h12v18l-3-2-3 2-3-2-3 2z"/><path d="M9 8h6M9 12h6"/></svg>Pesanan saya</a>
-      </nav>
-
-      <section class="loc" aria-label="Lokasi kamu">
-        <div class="loc-head"><span class="loc-title">Lokasi kamu</span><span id="radar-limit-lbl">Radius 300 m</span></div>
-        <div class="loc-bar" role="img" aria-label="Jarak kamu dari restoran dibanding batas pemesanan">
-          <span class="loc-home" aria-hidden="true"></span>
-          <span class="loc-you" id="you" hidden aria-hidden="true"></span>
-        </div>
-        <div class="loc-scale" aria-hidden="true"><span>Restoran</span><span>Batas pesan</span></div>
-        <div class="radar-status" id="radar-status" data-state="idle" role="status" aria-live="polite">
-          <span class="dot" aria-hidden="true"></span>
-          <p id="radar-msg">Lokasi belum dicek<small>Pemesanan hanya untuk pengunjung di sekitar restoran.</small></p>
-        </div>
-        <button class="btn alt block" id="radar-check" type="button">Cek lokasi saya</button>
-      </section>
-
-    </aside>
-
-    <!-- Konten utama -->
-    <main class="main">
-      <div id="closed" class="notice bad" style="margin:0 0 16px" hidden>Restoran sedang tutup. Pemesanan dibuka kembali saat jam buka.</div>
-
-      <header class="topbar">
-        <label class="search">
-          <svg viewBox="0 0 24 24" width="18" height="18" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><circle cx="11" cy="11" r="6.5"/><path d="M20 20l-4-4"/></svg>
-          <span class="sr-only">Cari menu</span>
-          <input id="q" type="search" placeholder="Cari menu" autocomplete="off">
-        </label>
-        <label class="filter-btn">
-          <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 6h16M7 12h10M10 18h4"/></svg>
-          <span class="sr-only">Urutkan menu</span>
-          <select id="sort">
-            <option value="default">Urutkan</option>
-            <option value="price-asc">Termurah</option>
-            <option value="price-desc">Termahal</option>
-            <option value="name">Nama A–Z</option>
-          </select>
-        </label>
+    <div class="head">
+      <header class="top">
+        <a class="brand" href="/"><span class="mark" aria-hidden="true"></span><span id="brand-name">Warung Senja</span></a>
+        <nav class="top-nav" aria-label="Navigasi utama">
+          <a href="#menu" aria-current="true">Menu</a>
+          <a href="#cara">Cara pesan</a>
+          <a href="#info">Info restoran</a>
+          <a href="#" id="nav-order" hidden>Pesanan saya</a>
+        </nav>
         <button class="cart-top" id="open-cart" type="button" aria-haspopup="dialog">Pesanan <span class="count" id="cart-count">0</span></button>
+        <button class="loc-chip" id="branch-chip" type="button" aria-haspopup="dialog" data-state="idle"><i aria-hidden="true"></i><span id="branch-chip-txt">Pilih cabang</span></button>
       </header>
 
-      <section class="banner" aria-label="Selamat datang">
-        <div>
+      <div id="closed" class="notice bad" hidden>Restoran sedang tutup. Pemesanan dibuka kembali saat jam buka.</div>
+
+      <section class="hero" aria-label="Selamat datang">
+        <div class="hero-copy">
           <h1>Duduk dulu. Pesanan kami antar ke meja.</h1>
           <p id="banner-tagline">Pilih menu dari ponselmu, bayar dengan QRIS, lalu tunggu di tempat.</p>
-        </div>
-        <div class="banner-info">
-          <span class="pill" id="banner-open" data-open="1">Buka</span>
-          <span class="pill plain" id="banner-hours">—</span>
-        </div>
-      </section>
-
-      <section id="menu" aria-label="Menu">
-        <h2 class="h-sec">Mau makan apa?</h2>
-        <div class="cats" id="cats"></div>
-
-        <div class="tabs2" role="tablist" aria-label="Tampilan menu">
-          <button type="button" role="tab" data-tab="all" aria-selected="true">Semua menu</button>
-          <button type="button" role="tab" data-tab="fav" aria-selected="false">Favorit <span class="n" id="fav-count"></span></button>
-        </div>
-        <div class="cards" id="menu-root" aria-live="polite" aria-busy="true"><article class="dish skel" aria-hidden="true"><div class="dish-img"></div><i class="l1"></i><i class="l2"></i><i class="l3"></i><i class="b"></i></article><article class="dish skel" aria-hidden="true"><div class="dish-img"></div><i class="l1"></i><i class="l2"></i><i class="l3"></i><i class="b"></i></article><article class="dish skel" aria-hidden="true"><div class="dish-img"></div><i class="l1"></i><i class="l2"></i><i class="l3"></i><i class="b"></i></article><article class="dish skel" aria-hidden="true"><div class="dish-img"></div><i class="l1"></i><i class="l2"></i><i class="l3"></i><i class="b"></i></article><article class="dish skel" aria-hidden="true"><div class="dish-img"></div><i class="l1"></i><i class="l2"></i><i class="l3"></i><i class="b"></i></article><article class="dish skel" aria-hidden="true"><div class="dish-img"></div><i class="l1"></i><i class="l2"></i><i class="l3"></i><i class="b"></i></article></div>
-      </section>
-
-      <section class="card sec-how" id="cara">
-        <div class="sec-head">
-          <h2>Cara pesan</h2>
-          <p class="sub">Tiga langkah, tanpa antre di kasir.</p>
-        </div>
-        <div class="steps">
-          <div class="step"><div class="step-no">1</div><h3>Cek lokasi</h3><p>Izinkan akses lokasi. Kami memastikan kamu berada di dalam radius restoran.</p></div>
-          <div class="step"><div class="step-no">2</div><h3>Pilih menu</h3><p>Tambahkan makanan, minuman, dan snack ke pesanan. Tulis catatan jika perlu.</p></div>
-          <div class="step"><div class="step-no">3</div><h3>Bayar</h3><p>Scan QRIS dengan e-wallet atau m-banking, lalu tekan "Saya sudah bayar". Dapur mulai memasak setelah kasir mengonfirmasi.</p></div>
-        </div>
-      </section>
-
-      <section class="card sec-info" id="info">
-        <div class="info-grid">
-          <div>
-            <h2>Datang ke warung</h2>
-            <p class="sub">Pesan dari tempat dudukmu, kami antar sampai meja.</p>
-            <a class="btn alt" id="map-link" href="#" target="_blank" rel="noopener">Buka di peta</a>
+          <div class="banner-info">
+            <span class="pill" id="banner-open" data-open="1">Buka</span>
+            <span class="pill plain" id="banner-hours">—</span>
           </div>
-          <dl>
-            <dt>Alamat</dt><dd id="info-address">—</dd>
-            <dt>Jam buka</dt><dd id="info-hours">—</dd>
-            <dt>Jangkauan</dt><dd id="info-radius">—</dd>
-            <dt>Pembayaran</dt><dd>QRIS dari e-wallet atau m-banking apa pun.</dd>
-          </dl>
         </div>
+
+        <section class="branch-card" aria-label="Cabang toko">
+          <div class="loc-head"><span class="loc-title">Cabangmu</span><button class="link-btn" id="branch-change" type="button" hidden>Ganti cabang</button></div>
+          <p class="bc-name" id="bc-name">Pilih cabang</p>
+          <p class="bc-line" id="bc-address">—</p>
+          <p class="bc-line" id="bc-hours"></p>
+          <span class="pill" id="bc-open" data-open="1" hidden>Buka</span>
+          <button class="btn alt block" id="branch-pick" type="button" hidden>Pilih cabang</button>
+        </section>
       </section>
 
-      <p class="foot" id="foot-name">Warung Senja</p>
-    </main>
+      <div class="bar">
+        <div class="cats" id="cats"></div>
+        <div class="topbar">
+          <label class="search">
+            <svg viewBox="0 0 24 24" width="18" height="18" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><circle cx="11" cy="11" r="6.5"/><path d="M20 20l-4-4"/></svg>
+            <span class="sr-only">Cari menu</span>
+            <input id="q" type="search" placeholder="Cari menu" autocomplete="off">
+          </label>
+          <label class="filter-btn">
+            <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 6h16M7 12h10M10 18h4"/></svg>
+            <span class="sr-only">Urutkan menu</span>
+            <select id="sort">
+              <option value="default">Urutkan</option>
+              <option value="price-asc">Termurah</option>
+              <option value="price-desc">Termahal</option>
+              <option value="name">Nama A–Z</option>
+            </select>
+          </label>
+        </div>
+      </div>
+    </div>
+
+    <div class="body">
+      <main class="main">
+        <section id="menu" aria-label="Menu">
+          <div class="tabs2" role="tablist" aria-label="Tampilan menu">
+            <button type="button" role="tab" data-tab="all" aria-selected="true">Semua menu</button>
+            <button type="button" role="tab" data-tab="fav" aria-selected="false">Favorit <span class="n" id="fav-count"></span></button>
+          </div>
+          <div class="cards" id="menu-root" aria-live="polite" aria-busy="true"><article class="dish skel" aria-hidden="true"><div class="dish-img"></div><i class="l1"></i><i class="l2"></i><i class="l3"></i><i class="b"></i></article><article class="dish skel" aria-hidden="true"><div class="dish-img"></div><i class="l1"></i><i class="l2"></i><i class="l3"></i><i class="b"></i></article><article class="dish skel" aria-hidden="true"><div class="dish-img"></div><i class="l1"></i><i class="l2"></i><i class="l3"></i><i class="b"></i></article><article class="dish skel" aria-hidden="true"><div class="dish-img"></div><i class="l1"></i><i class="l2"></i><i class="l3"></i><i class="b"></i></article><article class="dish skel" aria-hidden="true"><div class="dish-img"></div><i class="l1"></i><i class="l2"></i><i class="l3"></i><i class="b"></i></article><article class="dish skel" aria-hidden="true"><div class="dish-img"></div><i class="l1"></i><i class="l2"></i><i class="l3"></i><i class="b"></i></article></div>
+        </section>
+
+        <section class="sec sec-how" id="cara">
+          <h2>Cara pesan</h2>
+          <ol class="steps">
+            <li class="step"><span class="step-no">1</span><div><h3>Pilih cabang</h3><p>Pilih cabang tempatmu duduk, atau scan QR di meja. Pesananmu langsung masuk ke cabang itu.</p></div></li>
+            <li class="step"><span class="step-no">2</span><div><h3>Pilih menu</h3><p>Tambahkan makanan, minuman, dan snack ke pesanan. Tulis catatan jika perlu.</p></div></li>
+            <li class="step"><span class="step-no">3</span><div><h3>Bayar</h3><p>Scan QRIS dengan e-wallet atau m-banking, lalu tekan "Saya sudah bayar". Dapur mulai memasak setelah kasir mengonfirmasi.</p></div></li>
+          </ol>
+        </section>
+
+        <section class="sec sec-info" id="info">
+          <div class="info-grid">
+            <div>
+              <h2>Datang ke warung</h2>
+              <p class="sub">Pesan dari tempat dudukmu, kami antar sampai meja.</p>
+              <a class="btn alt" id="map-link" href="#" target="_blank" rel="noopener">Cari di peta</a>
+            </div>
+            <dl>
+              <dt>Alamat</dt><dd id="info-address">—</dd>
+              <dt>Jam buka</dt><dd id="info-hours">—</dd>
+              <dt>Cabang</dt><dd id="info-branch">—</dd>
+              <dt>Pembayaran</dt><dd>QRIS dari e-wallet atau m-banking apa pun.</dd>
+            </dl>
+          </div>
+        </section>
+
+        <p class="foot" id="foot-name">Warung Senja</p>
+      </main>
 
     <!-- Panel pesanan -->
     <aside class="invoice" id="invoice" aria-label="Pesanan" aria-hidden="false">
@@ -151,14 +144,22 @@
             </div>
           </div>
 
-          <div id="geo-notice" class="notice info" role="status">Lokasimu dicek saat kamu menekan tombol pesan.</div>
+          <div id="geo-notice" class="notice info" role="status">Pesananmu akan dikirim ke cabang yang kamu pilih.</div>
         </div>
       </form>
       <div class="inv-foot" id="cart-foot" hidden>
         <button class="btn block" id="pay-btn" type="submit" form="checkout">Pesan sekarang</button>
       </div>
     </aside>
+    </div>
   </div>
+
+  <dialog id="branch-dialog" class="bdlg" aria-labelledby="bd-title">
+    <h2 id="bd-title" tabindex="-1">Pilih cabang</h2>
+    <p class="bd-sub">Pesananmu dikirim ke cabang yang kamu pilih. Kamu juga bisa membuka tautan atau QR yang tersedia di mejamu.</p>
+    <div id="bd-list" class="bd-list"></div>
+    <button class="btn alt" id="bd-close" type="button">Tutup</button>
+  </dialog>
 
   <div class="scrim" id="scrim"></div>
   <button class="mobile-bar" id="mobile-bar" type="button" hidden>

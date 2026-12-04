@@ -22,6 +22,7 @@ const PORT = Number(process.env.PORT) || 3000;
 const { DATA_DIR, persistent } = require('./lib/paths');
 const PAY_WINDOW_MIN = 30; // batas waktu bayar jika pelanggan belum menekan "Saya sudah bayar"
 const MAX_QRIS_BYTES = 2 * 1024 * 1024;
+const MAX_MEDIA_BYTES = 1536 * 1024;
 const QRIS_EXT = ['png', 'jpg', 'webp'];
 const CATEGORIES = ['makanan', 'minuman', 'snack'];
 const ORDER_STATUSES = ['pending_payment', 'paid', 'preparing', 'ready', 'completed', 'cancelled', 'expired'];
@@ -46,32 +47,14 @@ const wrap = fn => (req, res, next) => Promise.resolve(fn(req, res, next)).catch
 const sha = s => crypto.createHash('sha256').update(String(s)).digest();
 const safeEqual = (a, b) => crypto.timingSafeEqual(sha(a), sha(b));
 const str = (v, max) => (typeof v === 'string' ? v.trim().slice(0, max) : '');
-const isNum = v => typeof v === 'number' && Number.isFinite(v);
 
-function distanceM(lat1, lon1, lat2, lon2) {
-  const R = 6371000, r = d => (d * Math.PI) / 180;
-  const dLat = r(lat2 - lat1), dLon = r(lon2 - lon1);
-  const a = Math.sin(dLat / 2) ** 2 + Math.cos(r(lat1)) * Math.cos(r(lat2)) * Math.sin(dLon / 2) ** 2;
-  return 2 * R * Math.asin(Math.sqrt(a));
+// Cabang aktif dicari lewat kode (mis. dari tautan/QR cabang) atau id.
+function findBranch(key) {
+  const k = String(key || '').trim().toLowerCase();
+  if (!k) return null;
+  return db.branches.find(b => b.code === k || b.id.toLowerCase() === k) || null;
 }
-
-// Geofence: validasi di SERVER (klien tidak dipercaya).
-function checkLocation(loc) {
-  const s = db.settings;
-  if (!s.geofenceEnabled) return { ok: true, distance: null, radius: s.radius, reason: 'disabled' };
-  if (!loc || !isNum(loc.lat) || !isNum(loc.lng) || Math.abs(loc.lat) > 90 || Math.abs(loc.lng) > 180) {
-    return { ok: false, distance: null, radius: s.radius, reason: 'invalid', message: 'Lokasi tidak valid. Aktifkan GPS lalu coba lagi.' };
-  }
-  const accuracy = isNum(loc.accuracy) ? loc.accuracy : Infinity;
-  const distance = Math.round(distanceM(loc.lat, loc.lng, s.lat, s.lng));
-  if (accuracy > s.maxAccuracy) {
-    return { ok: false, distance, radius: s.radius, reason: 'accuracy', message: `Sinyal GPS kurang akurat (±${Math.round(accuracy)} m). Pindah ke tempat terbuka atau aktifkan lokasi presisi tinggi.` };
-  }
-  if (distance > s.radius) {
-    return { ok: false, distance, radius: s.radius, reason: 'outside', message: `Kamu berada ${distance} m dari restoran. Pemesanan hanya untuk radius ${s.radius} m.` };
-  }
-  return { ok: true, distance, radius: s.radius, reason: 'inside' };
-}
+const publicBranch = b => ({ id: b.id, code: b.code, name: b.name, address: b.address, hours: b.hours, open: !!b.open });
 
 const newOrderId = () => 'WS-' + Date.now().toString(36).toUpperCase() + '-' + crypto.randomBytes(6).toString('hex').toUpperCase();
 
@@ -86,6 +69,7 @@ function publicOrder(o) {
     tax: o.tax,
     total: o.total,
     customer: { name: o.customer.name, table: o.customer.table },
+    branch: o.branch ? { code: o.branch.code, name: o.branch.name } : null,
     payment: {
       method: o.payment.method,
       expiresAt: o.payment.expiresAt,
@@ -144,13 +128,23 @@ function removeQrisFiles(except) {
   }
 }
 
+// Gambar menu: hasil unggahan (di penyimpanan gambar) diutamakan, lalu URL luar.
+const menuImage = m => (m.image && db.media[m.image] ? `/api/media/${m.image}` : (m.imageUrl || ''));
+// Hapus gambar yang sudah tidak dipakai menu mana pun.
+function pruneMedia() {
+  const used = new Set(db.menu.map(m => m.image).filter(Boolean));
+  let n = 0;
+  for (const id of Object.keys(db.media)) if (!used.has(id)) { delete db.media[id]; n++; }
+  if (n) db.saveMedia();
+}
+
 const app = express();
 app.disable('x-powered-by');
 app.set('trust proxy', 1);
 app.use((req, res, next) => {
   res.set('X-Content-Type-Options', 'nosniff');
   res.set('Referrer-Policy', 'same-origin');
-  res.set('Permissions-Policy', 'geolocation=(self)');
+  res.set('Permissions-Policy', 'geolocation=()');
   next();
 });
 
@@ -177,6 +171,24 @@ app.put('/api/admin/qris', adminAuth, express.json({ limit: '3mb' }), (req, res)
   res.json({ qrisImage: db.settings.qrisImage, qrisVersion: db.settings.qrisVersion });
 });
 
+// Unggah foto menu. Browser admin mengecilkan gambar dulu (maks. ±900 px), server tetap membatasi ukuran.
+app.post('/api/admin/media', adminAuth, express.json({ limit: '2mb' }), (req, res) => {
+  const data = req.body && typeof req.body.image === 'string' ? req.body.image : '';
+  const comma = data.indexOf(',');
+  if (comma < 0 || !/^data:image\/(png|jpeg|webp);base64$/.test(data.slice(0, comma))) {
+    return res.status(400).json({ error: 'File harus berupa gambar PNG, JPG, atau WebP.' });
+  }
+  const buf = Buffer.from(data.slice(comma + 1), 'base64');
+  if (buf.length > MAX_MEDIA_BYTES) return res.status(400).json({ error: 'Ukuran gambar maksimal 1,5 MB.' });
+  const ext = sniffImage(buf);
+  if (!ext) return res.status(400).json({ error: 'Isi file bukan gambar PNG, JPG, atau WebP yang valid.' });
+  if (Object.keys(db.media).length >= 300) return res.status(400).json({ error: 'Penyimpanan gambar penuh. Hapus menu yang tidak dipakai dulu.' });
+  const id = 'img-' + crypto.randomBytes(8).toString('hex');
+  db.media[id] = { mime: { png: 'image/png', jpg: 'image/jpeg', webp: 'image/webp' }[ext], data: buf.toString('base64'), size: buf.length, createdAt: new Date().toISOString() };
+  db.saveMedia();
+  res.status(201).json({ id, url: `/api/media/${id}` });
+});
+
 app.use(express.json({ limit: '50kb' }));
 
 // ---------- API publik ----------
@@ -184,14 +196,14 @@ app.get('/api/config', (req, res) => {
   const s = db.settings;
   res.json({
     name: s.name, tagline: s.tagline, address: s.address, hours: s.hours,
-    lat: s.lat, lng: s.lng, radius: s.radius, geofence: s.geofenceEnabled,
+    branches: db.branches.map(publicBranch),
     open: s.open, taxPercent: s.taxPercent,
     payment: (() => { const q = qrisSource(); return { ready: !!q, merchant: q ? q.merchant : '', version: q ? q.version : 0 }; })()
   });
 });
 
 app.get('/api/menu', (req, res) => {
-  res.json(db.menu.map(({ id, category, name, desc, price, emoji, imageUrl, available }) => ({ id, category, name, desc, price, emoji, imageUrl, available })));
+  res.json(db.menu.map(m => ({ id: m.id, category: m.category, name: m.name, desc: m.desc, price: m.price, emoji: m.emoji, imageUrl: menuImage(m), available: m.available })));
 });
 
 // QRIS yang dipakai: hasil unggahan admin; jika belum ada, QRIS bawaan project (assets/qris-default.png).
@@ -214,8 +226,13 @@ app.get('/api/qris', (req, res) => {
   res.sendFile(q.file);
 });
 
-app.post('/api/location/check', limiter(40, 60000), (req, res) => {
-  res.json(checkLocation(req.body));
+// Gambar menu: dibaca dari penyimpanan gambar. id acak dan tidak berubah, jadi aman di-cache lama.
+app.get('/api/media/:id', (req, res) => {
+  const m = db.media[req.params.id];
+  if (!m) return res.status(404).end();
+  res.set('Content-Type', m.mime);
+  res.set('Cache-Control', 'public, max-age=31536000, immutable');
+  res.send(Buffer.from(m.data, 'base64'));
 });
 
 app.post('/api/orders', limiter(10, 60000), (req, res) => {
@@ -230,9 +247,10 @@ app.post('/api/orders', limiter(10, 60000), (req, res) => {
   if (!name) return res.status(400).json({ error: 'Nama pemesan wajib diisi.' });
   if (phone && !/^[0-9+\-\s]{6,20}$/.test(phone)) return res.status(400).json({ error: 'Nomor HP tidak valid.' });
 
-  // Geofence — dicek ulang di server saat pesanan dibuat.
-  const geo = checkLocation(body.location);
-  if (!geo.ok) return res.status(403).json({ error: geo.message || 'Lokasi di luar jangkauan.', geo });
+  // Pengunjung dikenali lewat cabang toko yang dipilih. Dicek ulang di server.
+  const branch = findBranch(body.branch);
+  if (!branch) return res.status(400).json({ error: 'Pilih cabang toko dulu sebelum memesan.' });
+  if (!branch.open) return res.status(403).json({ error: `${branch.name} sedang tutup. Pilih cabang lain atau coba lagi nanti.` });
 
   if (!Array.isArray(body.items) || body.items.length === 0 || body.items.length > 50) {
     return res.status(400).json({ error: 'Pesanan kosong.' });
@@ -269,7 +287,7 @@ app.post('/api/orders', limiter(10, 60000), (req, res) => {
     status: 'pending_payment',
     items, subtotal, taxPercent: s.taxPercent, tax, total,
     customer: { name, phone, table },
-    location: { lat: body.location && body.location.lat, lng: body.location && body.location.lng, accuracy: body.location && body.location.accuracy, distance: geo.distance },
+    branch: { id: branch.id, code: branch.code, name: branch.name },
     payment: { method: 'qris_static', expiresAt: new Date(Date.now() + PAY_WINDOW_MIN * 60000).toISOString(), claimedAt: null, paidAt: null }
   };
   db.orders.push(order);
@@ -331,8 +349,7 @@ admin.get('/orders', (req, res) => {
   db.orders.filter(o => o.status === 'pending_payment').forEach(expireIfNeeded);
   const list = [...db.orders].reverse().slice(0, 300).map(o => ({
     ...publicOrder(o),
-    phone: o.customer.phone,
-    distance: o.location && o.location.distance
+    phone: o.customer.phone
   }));
   res.json(list);
 });
@@ -374,17 +391,23 @@ function readMenuBody(b, partial) {
     if (u && !/^https?:\/\//i.test(u)) return { error: 'URL gambar harus diawali http:// atau https://' };
     out.imageUrl = u;
   }
+  if (b.image !== undefined) {
+    const id = str(b.image, 40);
+    if (id && !db.media[id]) return { error: 'Gambar yang diunggah tidak ditemukan. Unggah ulang.' };
+    out.image = id;
+  }
   if (b.available !== undefined) out.available = !!b.available;
   return { value: out };
 }
 
-admin.get('/menu', (req, res) => res.json(db.menu));
+admin.get('/menu', (req, res) => res.json(db.menu.map(m => ({ ...m, photo: menuImage(m) }))));
 admin.post('/menu', (req, res) => {
   const r = readMenuBody(req.body || {}, false);
   if (r.error) return res.status(400).json({ error: r.error });
   const item = { id: 'm-' + crypto.randomBytes(4).toString('hex'), desc: '', emoji: '🍽️', available: true, ...r.value };
   db.menu.push(item);
   db.save();
+  pruneMedia();
   res.status(201).json(item);
 });
 admin.put('/menu/:id', (req, res) => {
@@ -394,12 +417,61 @@ admin.put('/menu/:id', (req, res) => {
   if (r.error) return res.status(400).json({ error: r.error });
   Object.assign(item, r.value);
   db.save();
+  pruneMedia();
   res.json(item);
 });
 admin.delete('/menu/:id', (req, res) => {
   const i = db.menu.findIndex(m => m.id === req.params.id);
   if (i < 0) return res.status(404).json({ error: 'Menu tidak ditemukan.' });
   db.menu.splice(i, 1);
+  db.save();
+  pruneMedia();
+  res.json({ ok: true });
+});
+
+// ---- Cabang toko ----
+function readBranchBody(b, current) {
+  const out = {};
+  if (!current || b.name !== undefined) { out.name = str(b.name, 60); if (!out.name) return { error: 'Nama cabang wajib diisi.' }; }
+  if (!current || b.code !== undefined) {
+    const code = String(b.code || '').trim().toLowerCase();
+    if (!/^[a-z0-9][a-z0-9-]{1,29}$/.test(code)) return { error: 'Kode cabang 2 – 30 karakter: huruf kecil, angka, atau tanda hubung.' };
+    if (db.branches.some(x => x.code === code && (!current || x.id !== current.id))) return { error: 'Kode cabang sudah dipakai cabang lain.' };
+    out.code = code;
+  }
+  if (b.address !== undefined) out.address = str(b.address, 200);
+  if (b.hours !== undefined) out.hours = str(b.hours, 80);
+  if (b.open !== undefined) out.open = !!b.open;
+  return { value: out };
+}
+admin.get('/branches', (req, res) => {
+  const counts = {};
+  for (const o of db.orders) if (o.branch) counts[o.branch.id] = (counts[o.branch.id] || 0) + 1;
+  res.json(db.branches.map(b => ({ ...b, orders: counts[b.id] || 0 })));
+});
+admin.post('/branches', (req, res) => {
+  if (db.branches.length >= 50) return res.status(400).json({ error: 'Maksimal 50 cabang.' });
+  const r = readBranchBody(req.body || {}, null);
+  if (r.error) return res.status(400).json({ error: r.error });
+  const item = { id: 'b-' + crypto.randomBytes(4).toString('hex'), address: '', hours: '', open: true, ...r.value };
+  db.branches.push(item);
+  db.save();
+  res.status(201).json(item);
+});
+admin.put('/branches/:id', (req, res) => {
+  const item = db.branches.find(b => b.id === req.params.id);
+  if (!item) return res.status(404).json({ error: 'Cabang tidak ditemukan.' });
+  const r = readBranchBody(req.body || {}, item);
+  if (r.error) return res.status(400).json({ error: r.error });
+  Object.assign(item, r.value);
+  db.save();
+  res.json(item);
+});
+admin.delete('/branches/:id', (req, res) => {
+  const i = db.branches.findIndex(b => b.id === req.params.id);
+  if (i < 0) return res.status(404).json({ error: 'Cabang tidak ditemukan.' });
+  if (db.branches.length === 1) return res.status(400).json({ error: 'Minimal harus ada satu cabang.' });
+  db.branches.splice(i, 1);
   db.save();
   res.json({ ok: true });
 });
@@ -424,27 +496,11 @@ admin.put('/settings', (req, res) => {
   if (b.address !== undefined) next.address = str(b.address, 200);
   if (b.hours !== undefined) next.hours = str(b.hours, 80);
   if (b.qrisMerchant !== undefined) next.qrisMerchant = str(b.qrisMerchant, 80);
-  if (b.lat !== undefined || b.lng !== undefined) {
-    const lat = Number(b.lat), lng = Number(b.lng);
-    if (!Number.isFinite(lat) || !Number.isFinite(lng) || Math.abs(lat) > 90 || Math.abs(lng) > 180) return res.status(400).json({ error: 'Koordinat tidak valid.' });
-    next.lat = lat; next.lng = lng;
-  }
-  if (b.radius !== undefined) {
-    const r = Number(b.radius);
-    if (!Number.isFinite(r) || r < 20 || r > 50000) return res.status(400).json({ error: 'Radius harus 20 – 50.000 meter.' });
-    next.radius = Math.round(r);
-  }
-  if (b.maxAccuracy !== undefined) {
-    const a = Number(b.maxAccuracy);
-    if (!Number.isFinite(a) || a < 10 || a > 2000) return res.status(400).json({ error: 'Batas akurasi GPS harus 10 – 2000 meter.' });
-    next.maxAccuracy = Math.round(a);
-  }
   if (b.taxPercent !== undefined) {
     const t = Number(b.taxPercent);
     if (!Number.isFinite(t) || t < 0 || t > 30) return res.status(400).json({ error: 'Pajak harus 0 – 30%.' });
     next.taxPercent = t;
   }
-  if (b.geofenceEnabled !== undefined) next.geofenceEnabled = !!b.geofenceEnabled;
   if (b.open !== undefined) next.open = !!b.open;
   Object.assign(db.settings, next);
   db.save();

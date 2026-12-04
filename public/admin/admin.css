@@ -261,3 +261,32 @@ dialog { border-radius: var(--r-sm) var(--r-lg) var(--r-sm) var(--r-sm); }
   .tbl .sub { max-width: none; }
   .tbl td[colspan] { grid-column: 1 / -1; }
 }
+
+/* ---------- Cabang, foto menu, filter ---------- */
+.head-tools { display: flex; align-items: center; gap: 16px; flex-wrap: wrap; }
+.head-tools .field.inline { margin: 0; }
+.head-tools select { height: 40px; }
+.branch-list { display: grid; gap: 12px; }
+.branch { display: flex; justify-content: space-between; gap: 16px; align-items: flex-start; padding: 18px 20px; background: var(--paper, #fff); border: 1px solid var(--cream-2, #d9d2c5); border-radius: 3px 24px 3px 3px; }
+.branch h2 { margin: 0 0 4px; font-family: var(--display); font-weight: 500; font-size: 1.7rem; display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
+.branch p { margin: 2px 0; overflow-wrap: anywhere; }
+.mthumb { width: 44px; height: 44px; object-fit: cover; border-radius: 22px 22px 3px 3px; display: block; }
+.photo-row { display: flex; gap: 14px; align-items: center; }
+.photo-prev { width: 84px; height: 84px; flex: none; border-radius: 42px 42px 4px 4px; background: var(--cream-2, #dfe2ec); display: grid; place-items: center; font-size: 2rem; overflow: hidden; }
+.photo-prev img { width: 100%; height: 100%; object-fit: cover; }
+@media (max-width: 700px) { .branch { flex-direction: column; } }
+.branch a { color: var(--ocean); text-underline-offset: 3px; }
+.branch h2 .pill { font-family: var(--body, 'DM Sans', sans-serif); font-size: .75rem; font-weight: 600; }
+
+/* ---------- Tegas: huruf dan garis lebih tebal ---------- */
+body { font-weight: 500; }
+h1, h2, h3, .side-brand, .stat b, .branch h2 { font-weight: 700; }
+.side-nav button, .btn, .chip, .pill, .badge, .field > span, .tbl th, .order-code, .toast { font-weight: 700; }
+.muted, .hint, .order-meta { color: #3d4466; font-weight: 500; }
+.order, .panel, .branch, .table-wrap, .stats { border-width: 2px; border-color: #2c365a; }
+.field input, .field select, .field textarea { border: 2px solid #2c365a; }
+.btn { border-width: 2px; }
+.btn.primary { box-shadow: 0 3px 0 #1b2342; }
+.btn.primary:active { box-shadow: none; transform: translateY(3px); }
+.order-total, .sum.total { font-weight: 800; }
+.empty strong { font-weight: 700; }

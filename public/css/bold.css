@@ -1,0 +1,79 @@
+/* Lapisan "tegas": huruf lebih tebal, garis lebih tebal, kontras teks lebih tinggi.
+   Dimuat paling akhir, jadi hanya menimpa bobot, warna teks sekunder, dan ketebalan garis. */
+:root {
+  --ink-2: #3d4466;        /* teks sekunder lebih gelap (kontras ±8:1 di atas krem) */
+  --line: #b5ad9e;         /* pemisah lebih terlihat */
+  --edge: #2c365a;         /* garis struktur utama */
+}
+body { font-weight: 500; }
+h1, h2, h3 { font-weight: 700; }
+
+/* Judul serif: Cormorant 700 */
+.brand, .hero h1, .loc-title, .grp, .sec h2, .inv-head h2, .panel h1, .panel h2, .bdlg h2, .cat, .step-no, .cards-empty strong, .inv-empty strong, .art-title { font-weight: 700; }
+.hero h1 { letter-spacing: -.025em; line-height: .92; }
+.grp { font-size: 2.9rem; }
+.cat { font-size: 1.85rem; }
+.inv-head h2 { font-size: 2.6rem; }
+
+/* Teks antarmuka: DM Sans lebih tebal */
+.dish-name { font-weight: 700; font-size: 1.12rem; }
+.dish-price { font-weight: 800; }
+.dish-desc { font-weight: 500; }
+.top-nav a, .tabs2 button, .btn, .btn-main, .btn-soft, .filter-btn, .filter-btn select, .cart-top, .link-btn, .pill, .loc-chip, .notice, .toast { font-weight: 700; }
+.btn-soft { font-weight: 600; }
+.bc-name, .step h3, .inv-info b, .field > span, .note { font-weight: 700; }
+.inv-info span, .sum.total, .sum-line.total, .stepper span, .big-total, .countdown, .waiting { font-weight: 800; }
+.sum, .sum-line, .bc-line, .step p, .hero-copy p, .pay-info small, .bd-sub, .search input { font-weight: 500; }
+.hero-copy p { font-size: 1.12rem; }
+.info-grid dt { font-weight: 700; }
+
+/* Garis dan tepi lebih tegas */
+.top { border-bottom: 3px solid var(--edge); }
+.bar { border-top: 3px solid var(--edge); border-bottom: 2px solid var(--edge); }
+.branch-card { border-top: 3px solid var(--edge); border-bottom: 2px solid var(--edge); }
+.cat[aria-pressed="true"], .tabs2 button[aria-selected="true"], .top-nav a[aria-current="true"] { border-bottom-width: 3px; }
+.grp::after { border-bottom: 2px solid var(--edge); }
+.dish { border-bottom: 2px solid var(--line); }
+.dish-name::after { border-bottom: 3px dotted var(--ink-2); opacity: .55; }
+.dish-img { box-shadow: inset 0 0 0 2px var(--edge); }
+.btn-soft { border: 2px solid var(--edge); }
+.btn-main, .btn.primary, .hot .btn:not(.alt) { box-shadow: 0 3px 0 var(--ocean-deep); }
+.btn-main:active, .btn.primary:active { box-shadow: none; transform: translateY(3px); }
+.search { border-bottom: 2px solid var(--edge); }
+.filter-btn { border: 2px solid var(--edge); }
+.field input, .field select, .field textarea, .note { border: 2px solid var(--edge); }
+.pill { border: 2px solid var(--edge); }
+.invoice { border: 2px solid var(--edge); }
+.inv-head h2 { margin-bottom: 2px; }
+.inv-item, .inv-foot { border-color: var(--edge); }
+.sum.total { border-top: 3px solid var(--edge); }
+.inv-cta button, .bd-opt { border: 2px solid var(--edge); }
+.sec-how { border-top: 3px solid var(--edge); }
+.step + .step { border-top: 2px dashed var(--line); }
+.step-no { font-size: 3.8rem; }
+
+/* Halaman bayar */
+.site-header { border-bottom: 3px solid var(--edge); }
+.sum-line { font-weight: 600; }
+.panel.hot h1 { font-weight: 700; }
+.sum-line { border-bottom: 3px dotted var(--line); }
+.sum-line.total { border-top: 3px solid var(--edge); }
+.track div::before { height: 8px; }
+.hot .btn.alt { border-width: 2px; }
+
+@media (max-width: 819px) {
+  .cat { font-family: var(--body); font-size: .95rem; font-weight: 700; border-width: 2px; }
+  .grp { font-size: 2.3rem; }
+  .inv-head h2 { font-size: 2.4rem; }
+  .dish { border: 2px solid var(--line); box-shadow: none; }
+  .dish.selected { box-shadow: 0 0 0 2px var(--ocean); }
+  .dish.feat { border: 0; }
+  .search { border: 0; }
+  .filter-btn { border: 0; }
+  .field input { border-width: 2px; }
+  .mobile-bar { font-weight: 700; }
+  .mobile-bar #mb-total { font-weight: 800; }
+  .hero h1 { font-weight: 700; }
+  .top, .branch-card { border-bottom: 0; }
+  .bar { border: 0; }
+}

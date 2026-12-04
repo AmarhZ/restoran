@@ -1,7 +1,7 @@
 # Warung Senja — Website Pemesanan Restoran
 
 Landing page, pilih menu (makanan / minuman / snack), pembayaran **QRIS statis** dengan konfirmasi kasir,
-pembatasan pemesanan **berdasarkan radius lokasi**, dan **panel admin**.
+pemesanan per **cabang toko**, foto menu yang diunggah ke database, dan **panel admin**.
 
 ## Menjalankan
 
@@ -18,12 +18,12 @@ npm start
 
 1. Masuk **Admin > Pengaturan > Pembayaran QRIS**, unggah gambar QRIS restoran
    (PNG/JPG/WebP, maks. 2 MB) dan isi nama merchant. **Tanpa gambar ini pelanggan tidak bisa memesan.**
-2. Di **Pengaturan > Lokasi & radius**, geser pin di peta ke lokasi restoran dan atur radius (mis. 200–300 m).
-3. Ubah nama, alamat, jam buka, dan pajak. Lalu sesuaikan menu di **Admin > Menu**.
+2. Di **Admin > Cabang**, ubah cabang bawaan atau tambah cabang baru (nama, kode, alamat, jam buka).
+3. Ubah nama restoran dan pajak di **Pengaturan**. Lalu sesuaikan menu di **Admin > Menu**, termasuk unggah foto tiap menu.
 
 ## Alur pembayaran (QRIS statis)
 
-1. Pelanggan memilih menu, sistem mengecek lokasinya, lalu pesanan dibuat dengan status **Menunggu bayar**.
+1. Pelanggan memilih cabang (atau membuka QR/tautan cabang) dan menu, lalu pesanan dibuat dengan status **Menunggu bayar**.
 2. Halaman bayar menampilkan gambar QRIS restoran dan nominal. Pelanggan memindai QRIS,
    mengetik nominal yang tepat (ada tombol **Salin nominal**), lalu menekan **Saya sudah bayar**.
 3. Di admin, pesanan muncul di tab **Perlu konfirmasi** dengan bunyi notifikasi.
@@ -40,29 +40,37 @@ Catatan:
   sudah ditandai menunggu kasir dan tidak kedaluwarsa. Pesanan kedaluwarsa masih bisa dikonfirmasi
   jika uangnya ternyata masuk.
 
-## Cara kerja pembatasan radius
+## Cabang toko (pengganti pembatasan lokasi)
 
-1. Browser mengambil GPS pelanggan (`navigator.geolocation`).
-2. **Server** menghitung jarak (Haversine) ke titik restoran dan menolak jika di luar radius
-   atau akurasi GPS lebih buruk dari batas yang diatur.
-3. Pengecekan diulang di server saat pesanan dibuat, sehingga tidak bisa dilewati lewat browser.
+Lokasi GPS tidak lagi dipakai. Pengunjung dikenali lewat **cabang toko**:
 
-Catatan penting:
-- Geolocation browser **hanya jalan di HTTPS** (atau `localhost`). Untuk uji di ponsel gunakan
-  tunnel HTTPS (mis. Cloudflare Tunnel / ngrok) atau deploy dengan sertifikat TLS.
-- GPS bisa dipalsukan dengan aplikasi *fake GPS*. Untuk perlindungan lebih kuat, kombinasikan
-  dengan QR di setiap meja (kode meja sebagai token) atau konfirmasi pelayan.
+1. Tiap cabang punya **kode** (mis. `kemang`) dan tautan `https://domainmu/?cabang=kemang`.
+   Cetak tautan itu sebagai QR di meja cabang tersebut, jadi pelanggan langsung masuk ke cabang yang benar.
+2. Tanpa tautan, jika ada lebih dari satu cabang, pelanggan diminta memilih cabang sekali
+   (pilihan diingat di browser). Jika hanya ada satu cabang, otomatis dipakai.
+3. Server mengecek ulang cabang saat pesanan dibuat (harus ada dan sedang buka), lalu menyimpannya di pesanan.
+   Admin bisa menyaring pesanan per cabang dan menutup cabang tertentu tanpa menutup seluruh restoran.
+
+Catatan: kode cabang bukan rahasia. Siapa pun yang tahu tautannya bisa memesan atas nama cabang itu.
+Jika perlu bukti bahwa pemesan benar-benar di tempat, gunakan konfirmasi pelayan atau kode meja.
+
+## Foto menu
+
+Di **Admin > Menu > Tambah/Ubah menu**, pilih foto. Browser mengecilkannya (maks. 900 px), lalu server
+menyimpannya di database (`data/media.json`) dan menyajikannya lewat `/api/media/<id>`.
+Foto yang tidak dipakai lagi dihapus otomatis. Karena ikut folder `data/`, foto butuh penyimpanan permanen
+yang sama dengan pesanan (lihat bagian hosting).
 
 ## Struktur
 
 ```
-server.js            API, geofence, QRIS statis, auth admin
+server.js            API, cabang, foto menu, QRIS statis, auth admin
 lib/db.js            penyimpanan JSON (data/db.json), mudah diganti ke database SQL
-data/                db.json dan gambar QRIS (dibuat otomatis, jangan dibagikan)
+data/                db.json, media.json (foto menu), dan gambar QRIS (dibuat otomatis, jangan dibagikan)
 public/index.html    landing page + menu + panel pesanan (layout dashboard)
 public/css/          site.css (dasar & halaman bayar), shell.css (layout dashboard)
 public/bayar.html    halaman pembayaran QRIS + status pesanan
-public/admin/        panel admin (pesanan, menu, QRIS, lokasi)
+public/admin/        panel admin (pesanan, menu, cabang, QRIS)
 ```
 
 ## Sebelum online (produksi)

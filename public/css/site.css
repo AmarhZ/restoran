@@ -180,3 +180,45 @@ button, a, label, select { -webkit-tap-highlight-color: transparent; touch-actio
 }
 
 .big-total, .stat b, .order-code, .step-no { font-variant-numeric: lining-nums tabular-nums; }
+
+/* ---------- Halaman bayar: desain gabungan ---------- */
+/* Desktop: rincian di kiri (lembar kertas datar), slab biru laut berisi QRIS di kanan */
+.pay-page { padding: 48px 0 88px; }
+.pay-grid { grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: 72px; }
+.pay-grid > div:nth-child(2) { order: -1; }
+.panel { border: 0; border-radius: 0; background: transparent; padding: 0; }
+.panel h2 { font-size: 2.6rem; margin-bottom: 10px; }
+.sum-line { border-bottom: 2px dotted var(--beige); padding: 12px 0 6px; }
+.sum-line.total { border-bottom: 0; border-top: 2px solid var(--ocean); margin-top: 16px; padding-top: 14px; font-size: 1.3rem; }
+.panel.hot { background: var(--ocean); color: var(--cream); border-radius: 3px 72px 3px 3px; padding: 44px; }
+.panel.hot h1 { font-size: clamp(2.8rem, 4.6vw, 4.2rem); }
+.big-total { font-size: clamp(3rem, 5.6vw, 4.6rem); }
+.qr-box { border-radius: var(--r-xs); width: min(336px, 100%); padding: 18px; }
+.hot .btn, .hot .btn.alt { border-radius: var(--r-xs); }
+.hot .btn:not(.alt) { height: 54px; font-size: 1.05rem; font-weight: 600; }
+.track div::before { height: 6px; border-radius: 0; }
+
+@media (max-width: 880px) {
+  .pay-grid { grid-template-columns: 1fr; gap: 36px; }
+  .pay-grid > div:nth-child(2) { order: 0; }
+  .panel.hot { padding: 32px 28px; }
+}
+
+/* Ponsel: seluruh layar biru laut, kartu QR putih, tombol besar */
+@media (max-width: 640px) {
+  .site-header { background: var(--ocean); border-bottom: 0; }
+  .site-header .brand, .site-header .nav { color: var(--cream); }
+  .pay-page { padding: 0 0 40px; }
+  .pay-page .wrap { width: 100%; }
+  .pay-grid { gap: 0; }
+  .panel.hot { border-radius: 0 0 32px 32px; padding: 14px 22px 32px; }
+  .panel.hot h1 { font-size: 2.5rem; }
+  .big-total { font-size: 3.2rem; margin-top: 16px; }
+  .qr-box { width: 262px; margin: 22px auto 14px; border-radius: 3px 28px 3px 3px; }
+  .pay-grid > div:nth-child(2) { padding: 28px 22px 0; }
+  .panel:not(.hot) { padding: 0; }
+  .panel h2 { font-size: 2.2rem; }
+  .pay-tools .btn { font-size: .85rem; padding: 10px 8px; }
+  .hot .btn:not(.alt) { height: 56px; border-radius: 12px; }
+}
+@media (max-width: 480px) { .panel.hot { border-radius: 0 0 32px 32px; } }

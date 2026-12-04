@@ -28,8 +28,7 @@
   let menu = [];
   let cart = store.get('ws_cart', {}); // { id: { qty, note } }
   let fav = store.get('ws_fav', []);
-  let loc = null; // hasil cek lokasi terakhir
-  let busy = false;
+  let branch = null; // cabang toko yang dipilih pengunjung
   let lastAdded = null; // id menu yang baru masuk keranjang (untuk animasi)
   const view = { cat: 'all', tab: 'all', q: '', sort: 'default' };
 
@@ -53,7 +52,6 @@
     toastTimer = setTimeout(() => t.classList.remove('on'), 4200);
   }
 
-  const fmtDist = d => (d < 1000 ? `${Math.round(d)} m` : `${(d / 1000).toFixed(1).replace('.', ',')} km`);
   const menuById = id => menu.find(m => m.id === id);
   const saveCart = () => store.set('ws_cart', cart);
   const saveFav = () => store.set('ws_fav', fav);
@@ -78,86 +76,68 @@
     }
   }
 
-  // ---------- Config ----------
+  // ---------- Config & cabang ----------
+  const branchOpen = b => !!(config.open && b && b.open);
+
   function renderConfig() {
     document.title = `${config.name} — Pesan dari meja`;
     $('#brand-name').textContent = config.name;
     $('#foot-name').textContent = `${config.name} © ${new Date().getFullYear()}`;
     if (config.tagline) $('#banner-tagline').textContent = config.tagline;
-    $('#banner-open').textContent = config.open ? 'Buka' : 'Tutup';
-    $('#banner-open').dataset.open = config.open ? '1' : '0';
-    $('#banner-hours').textContent = config.hours || '—';
-    $('#info-address').textContent = config.address || '—';
-    $('#info-hours').textContent = config.hours || '—';
-    $('#info-radius').textContent = config.geofence
-      ? `Pemesanan hanya untuk pengunjung dalam radius ${config.radius} m dari restoran.`
-      : 'Pemesanan terbuka untuk semua pengunjung.';
-    $('#radar-limit-lbl').textContent = config.geofence ? `Radius ${config.radius} m` : 'Tanpa batas';
-    $('#map-link').href = `https://www.openstreetmap.org/?mlat=${config.lat}&mlon=${config.lng}#map=18/${config.lat}/${config.lng}`;
-    $('#closed').hidden = config.open;
     if (!config.payment.ready) {
       const n = $('#geo-notice');
       n.className = 'notice bad';
       n.textContent = 'Pembayaran QRIS belum diatur oleh restoran, jadi pesanan belum bisa dibuat.';
     }
-    if (!config.geofence) {
-      $('#radar-msg').innerHTML = 'Tanpa batas lokasi<small>Restoran ini menerima pesanan dari mana saja.</small>';
-      $('#radar-check').hidden = true;
-    }
     const last = store.get('ws_last', null);
     if (last) { const a = $('#nav-order'); a.href = '/bayar.html?o=' + encodeURIComponent(last); a.hidden = false; }
+    renderBranch();
   }
 
-  // ---------- Lokasi pengunjung ----------
-  function renderRadar() {
-    const box = $('#radar-status');
-    if (busy) { box.dataset.state = 'busy'; $('#radar-msg').innerHTML = 'Mencari lokasimu…<small>Izinkan akses lokasi jika diminta browser.</small>'; return; }
-    if (!loc) return;
-    if (loc.distance != null) {
-      const you = $('#you');
-      you.style.left = Math.min(100, (loc.distance / config.radius) * 100).toFixed(1) + '%';
-      you.dataset.ok = loc.ok ? '1' : '0';
-      you.hidden = false;
-    }
-    box.dataset.state = loc.ok ? 'ok' : 'bad';
-    $('#radar-msg').innerHTML = loc.ok
-      ? `${loc.distance != null ? `Kamu ${esc(fmtDist(loc.distance))} dari restoran` : 'Lokasi diterima'}<small>Kamu berada di dalam jangkauan. Silakan pesan.</small>`
-      : `${esc(loc.message || 'Di luar jangkauan')}<small>Datang ke restoran lalu cek lokasi lagi.</small>`;
+  // Isi bagian yang bergantung pada cabang terpilih
+  function renderBranch() {
+    const many = config.branches.length > 1;
+    const b = branch;
+    $('#branch-chip-txt').textContent = b ? b.name : 'Pilih cabang';
+    $('#branch-chip').dataset.state = !b ? 'idle' : branchOpen(b) ? 'ok' : 'bad';
+    $('#bc-name').textContent = b ? b.name : 'Belum memilih cabang';
+    $('#bc-address').textContent = b ? (b.address || '—') : 'Pilih cabang supaya pesananmu sampai ke tempat yang tepat.';
+    $('#bc-hours').textContent = b ? (b.hours || '') : '';
+    const pill = $('#bc-open');
+    pill.hidden = !b; pill.textContent = branchOpen(b) ? 'Buka' : 'Tutup'; pill.dataset.open = branchOpen(b) ? '1' : '0';
+    $('#branch-change').hidden = !(b && many);
+    $('#branch-pick').hidden = !!b || !many;
+    $('#banner-open').textContent = !b ? 'Pilih cabang' : branchOpen(b) ? 'Buka' : 'Tutup';
+    $('#banner-open').dataset.open = branchOpen(b) ? '1' : '0';
+    $('#banner-hours').textContent = (b && b.hours) || config.hours || '—';
+    $('#info-address').textContent = (b && b.address) || config.address || '—';
+    $('#info-hours').textContent = (b && b.hours) || config.hours || '—';
+    $('#info-branch').textContent = b ? b.name : '—';
+    const q = encodeURIComponent((b && b.address) || config.address || config.name);
+    $('#map-link').href = `https://www.google.com/maps/search/?api=1&query=${q}`;
+    $('#closed').hidden = !b || branchOpen(b);
+    $('#closed').textContent = !config.open ? 'Restoran sedang tutup. Pemesanan dibuka kembali saat jam buka.' : `${b ? b.name : 'Cabang ini'} sedang tutup. Pilih cabang lain atau coba lagi nanti.`;
+    renderCart();
   }
 
-  function getPosition() {
-    return new Promise((resolve, reject) => {
-      if (!navigator.geolocation) return reject(new Error('Browser ini tidak mendukung lokasi.'));
-      if (!window.isSecureContext) return reject(new Error('Lokasi hanya bisa dipakai lewat HTTPS. Hubungi pemilik restoran.'));
-      navigator.geolocation.getCurrentPosition(
-        p => resolve({ lat: p.coords.latitude, lng: p.coords.longitude, accuracy: p.coords.accuracy }),
-        e => reject(new Error(
-          e.code === 1 ? 'Izin lokasi ditolak. Aktifkan lokasi untuk situs ini di pengaturan browser, lalu coba lagi.'
-            : e.code === 3 ? 'Lokasi terlalu lama didapat. Coba lagi di tempat terbuka.'
-              : 'Lokasi tidak tersedia. Aktifkan GPS lalu coba lagi.')),
-        { enableHighAccuracy: true, timeout: 15000, maximumAge: 0 }
-      );
-    });
+  function selectBranch(code, notify) {
+    const b = config.branches.find(x => x.code === code);
+    if (!b) return false;
+    branch = b; store.set('ws_branch', b.code);
+    renderBranch();
+    if (notify) toast(`Cabang dipilih: ${b.name}.`);
+    return true;
   }
 
-  async function verifyLocation() {
-    busy = true; renderRadar();
-    try {
-      const pos = await getPosition();
-      const r = await api('/api/location/check', { method: 'POST', body: pos });
-      loc = { ...pos, ...r };
-      return loc;
-    } catch (e) {
-      loc = { ok: false, message: e.message, distance: null };
-      throw e;
-    } finally {
-      busy = false; renderRadar();
-    }
-  }
-
-  async function checkFromButton() {
-    if (!config.geofence) return toast('Restoran ini tidak membatasi lokasi pemesanan.');
-    try { await verifyLocation(); } catch (e) { toast(e.message, 'bad'); }
+  function openBranchDialog() {
+    $('#bd-list').innerHTML = config.branches.map(b => `
+      <button type="button" class="bd-opt" data-branch="${esc(b.code)}" aria-current="${branch && branch.code === b.code}">
+        <b>${esc(b.name)}</b>
+        <small>${esc(b.address || '')}${b.hours ? ` · ${esc(b.hours)}` : ''}</small>
+        ${branchOpen(b) ? '' : '<small class="closed">Sedang tutup</small>'}
+      </button>`).join('');
+    const d = $('#branch-dialog');
+    if (!d.open) { d.showModal(); $('#bd-title').focus(); }
   }
 
   // ---------- Menu ----------
@@ -177,6 +157,10 @@
       (view.cat === 'all' || m.category === view.cat) &&
       (view.tab === 'all' || fav.includes(m.id)) &&
       (!q || m.name.toLowerCase().includes(q) || (m.desc || '').toLowerCase().includes(q)));
+    if (view.sort === 'default' && view.cat === 'all') {
+      const order = id => { const i = CATS.findIndex(c => c.id === id); return i < 0 ? 99 : i; };
+      list = list.map((m, i) => [m, i]).sort((a, b) => order(a[0].category) - order(b[0].category) || a[1] - b[1]).map(x => x[0]);
+    }
     if (view.sort === 'price-asc') list = [...list].sort((a, b) => a.price - b.price);
     else if (view.sort === 'price-desc') list = [...list].sort((a, b) => b.price - a.price);
     else if (view.sort === 'name') list = [...list].sort((a, b) => a.name.localeCompare(b.name, 'id'));
@@ -187,7 +171,7 @@
   const ART = '<svg class="art" viewBox="0 0 104 80" aria-hidden="true"><ellipse class="fill" cx="52" cy="70" rx="40" ry="5"/><path d="M20 44h64a32 28 0 0 1-64 0z"/><path d="M36 74h32"/><path class="soft" d="M40 34c-4-5 4-8 0-13M52 34c-4-5 4-8 0-13M64 34c-4-5 4-8 0-13"/></svg>';
 
   const heart = on => `<svg viewBox="0 0 24 24" width="16" height="16" aria-hidden="true" fill="${on ? 'currentColor' : 'none'}" stroke="currentColor" stroke-width="2" stroke-linejoin="round"><path d="M12 20.5s-7.5-4.6-7.5-10.2A4.3 4.3 0 0 1 12 7.6a4.3 4.3 0 0 1 7.5 2.7C19.5 15.9 12 20.5 12 20.5z"/></svg>`;
-  const pic = m => (m.imageUrl && /^https?:\/\//i.test(m.imageUrl)) ? `<img src="${esc(m.imageUrl)}" alt="" loading="lazy" decoding="async">` : `<span class="emo">${esc(m.emoji || '🍽️')}</span>`;
+  const pic = m => (m.imageUrl && /^(https?:\/\/|\/api\/media\/)/i.test(m.imageUrl)) ? `<img src="${esc(m.imageUrl)}" alt="" loading="lazy" decoding="async">` : `<span class="emo">${esc(m.emoji || '🍽️')}</span>`;
 
   function dishControl(m, q) {
     if (!m.available) return '<span class="soldout-tag">Habis</span>';
@@ -227,7 +211,17 @@
           : ['Menu belum tersedia', 'Pemilik restoran belum menambahkan menu di kategori ini.', 'all', 'Lihat semua menu'];
       root.innerHTML = `<div class="cards-empty">${ART}<strong>${msg[0]}</strong><span>${msg[1]}</span><button class="btn alt" style="margin-top:14px" type="button" data-reset="${msg[2]}">${msg[3]}</button></div>`;
     } else {
-      root.innerHTML = list.map((m, i) => dishHTML(m, { enter: anim && !reduceMotion, i })).join('');
+      const grouped = view.cat === 'all' && view.sort === 'default' && !view.q.trim();
+      let prev = null;
+      root.innerHTML = list.map((m, i) => {
+        let h = '';
+        if (grouped && m.category !== prev) {
+          const c = CATS.find(c => c.id === m.category);
+          h = `<h3 class="grp"><span>${esc(c ? c.label : m.category)}</span></h3>`;
+        }
+        prev = m.category;
+        return h + dishHTML(m, { enter: anim && !reduceMotion, i });
+      }).join('');
     }
     $('#fav-count').textContent = fav.length ? `(${fav.length})` : '';
   }
@@ -334,31 +328,24 @@
 
   async function checkout(e) {
     e.preventDefault();
-    if (busy) return;
     if (!config.payment.ready) return toast('Pembayaran QRIS belum diatur oleh restoran.', 'bad');
     const lines = cartLines();
     if (!lines.length) return toast('Pesanan masih kosong.', 'bad');
-    if (!config.open) return toast('Restoran sedang tutup.', 'bad');
+    if (!branch) { setGeoNotice('Pilih cabang dulu sebelum memesan.', 'bad'); if (config.branches.length > 1) { closeCart(false); openBranchDialog(); } return; }
+    if (!branchOpen(branch)) return setGeoNotice(`${branch.name} sedang tutup. Pilih cabang lain atau coba lagi nanti.`, 'bad');
     const name = $('#f-name').value.trim();
     if (!name) { $('#f-name').focus(); return setGeoNotice('Isi nama pemesan dulu.', 'bad'); }
 
     const btn = $('#pay-btn');
     btn.disabled = true;
     try {
-      let location = null;
-      if (config.geofence) {
-        setGeoNotice('Mengecek lokasimu…', 'info');
-        const l = await verifyLocation();
-        if (!l.ok) { setGeoNotice(l.message || 'Kamu di luar jangkauan restoran.', 'bad'); return; }
-        location = { lat: l.lat, lng: l.lng, accuracy: l.accuracy };
-        setGeoNotice(`Lokasi sesuai (${fmtDist(l.distance)} dari restoran). Membuat pesanan…`, 'ok');
-      }
+      setGeoNotice(`Membuat pesanan untuk ${branch.name}…`, 'info');
       const order = await api('/api/orders', {
         method: 'POST',
         body: {
           items: lines.map(l => ({ id: l.m.id, qty: l.qty, note: l.note || '' })),
           customer: { name, phone: $('#f-phone').value.trim(), table: $('#f-table').value.trim() },
-          location
+          branch: branch.code
         }
       });
       cart = {}; saveCart();
@@ -422,7 +409,17 @@
   $('#close-cart').addEventListener('click', () => closeCart());
   $('#scrim').addEventListener('click', () => closeCart());
   $('#checkout').addEventListener('submit', checkout);
-  $('#radar-check').addEventListener('click', checkFromButton);
+  const askBranch = () => (config.branches.length > 1 ? openBranchDialog() : toast(`Cabang: ${branch ? branch.name : config.name}.`));
+  $('#branch-chip').addEventListener('click', askBranch);
+  $('#branch-change').addEventListener('click', openBranchDialog);
+  $('#branch-pick').addEventListener('click', openBranchDialog);
+  $('#bd-close').addEventListener('click', () => $('#branch-dialog').close());
+  $('#bd-list').addEventListener('click', e => {
+    const o = e.target.closest('[data-branch]');
+    if (!o) return;
+    selectBranch(o.dataset.branch, true);
+    $('#branch-dialog').close();
+  });
   mq.addEventListener('change', () => { closeCart(false); syncInvoiceHidden(); });
 
   // Penanda navigasi mengikuti bagian yang sedang dilihat
@@ -431,7 +428,7 @@
     const io = new IntersectionObserver(entries => {
       entries.forEach(en => {
         if (!en.isIntersecting) return;
-        $$('.side-nav a[href^="#"]').forEach(a => {
+        $$('.top-nav a[href^="#"]').forEach(a => {
           if (a.getAttribute('href') === '#' + en.target.id) a.setAttribute('aria-current', 'true');
           else a.removeAttribute('aria-current');
         });
@@ -462,6 +459,15 @@
     saveCart(); saveFav();
     const prev = store.get('ws_name', null);
     if (prev) { $('#f-name').value = prev.name || ''; $('#f-phone').value = prev.phone || ''; $('#f-table').value = prev.table || ''; }
+    // Kenali cabang: tautan/QR (?cabang=kode) paling utama, lalu pilihan terakhir, lalu cabang tunggal.
+    const fromUrl = new URLSearchParams(location.search).get('cabang');
+    const want = (fromUrl || '').toLowerCase() || store.get('ws_branch', '');
+    let known = !!config.branches.find(b => b.code === want);
+    if (known) branch = config.branches.find(b => b.code === want);
+    else if (config.branches.length === 1) { branch = config.branches[0]; known = true; }
+    if (branch) store.set('ws_branch', branch.code);
+    if (fromUrl && history.replaceState) history.replaceState(null, '', location.pathname + location.hash);
     renderConfig(); renderCats(); renderMenu(); renderCart(); watchSections(); watchReveal(); syncInvoiceHidden();
+    if (!branch && config.branches.length > 1) openBranchDialog();
   })();
 })();

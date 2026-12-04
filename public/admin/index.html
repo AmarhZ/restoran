@@ -7,8 +7,7 @@
   <meta name="robots" content="noindex, nofollow">
   <link rel="preconnect" href="https://fonts.googleapis.com">
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
-  <link href="https://fonts.googleapis.com/css2?family=Cormorant+Garamond:ital,wght@0,500;0,600;1,500;1,600&family=DM+Sans:wght@400;500;600;700&display=swap" rel="stylesheet">
-  <link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css">
+  <link href="https://fonts.googleapis.com/css2?family=Cormorant+Garamond:ital,wght@0,600;0,700;1,600;1,700&family=DM+Sans:wght@500;600;700;800&display=swap" rel="stylesheet">
   <link rel="stylesheet" href="/admin/admin.css">
 </head>
 <body>
@@ -17,7 +16,7 @@
   <main id="login-view" class="login" hidden>
     <form id="login-form" class="login-card">
       <h1><span class="mark" aria-hidden="true"></span> Admin</h1>
-      <p class="muted">Masuk untuk mengelola pesanan, menu, dan lokasi.</p>
+      <p class="muted">Masuk untuk mengelola pesanan, menu, dan cabang.</p>
       <label class="field"><span>Username</span><input id="l-user" autocomplete="username" required></label>
       <label class="field"><span>Password</span><input id="l-pass" type="password" autocomplete="current-password" required></label>
       <div id="login-err" class="notice bad" hidden role="alert"></div>
@@ -44,6 +43,7 @@
       <nav class="side-nav" aria-label="Menu admin">
         <button data-tab="orders" aria-current="page">Pesanan <span class="badge" id="orders-badge" hidden>0</span></button>
         <button data-tab="menu">Menu</button>
+        <button data-tab="branches">Cabang</button>
         <button data-tab="settings">Pengaturan</button>
       </nav>
       <div class="side-foot">
@@ -57,7 +57,7 @@
       <section id="tab-orders" class="tab">
         <header class="page-head">
           <div><h1>Pesanan</h1><p class="muted">Diperbarui otomatis setiap beberapa detik.</p></div>
-          <label class="sound"><input type="checkbox" id="sound" checked> Bunyi pesanan baru</label>
+          <div class="head-tools"><label class="field inline" id="branch-filter-wrap" hidden><span class="sr-only">Cabang</span><select id="branch-filter" aria-label="Filter cabang"></select></label><label class="sound"><input type="checkbox" id="sound" checked> Bunyi pesanan baru</label></div>
         </header>
         <div id="qris-warn" class="notice bad" hidden role="alert" style="margin:0 0 16px">Gambar QRIS belum diunggah, jadi pelanggan belum bisa memesan. <button class="btn small" id="go-settings" type="button" style="margin-left:6px">Buka Pengaturan</button></div>
         <div class="stats" id="stats"></div>
@@ -79,37 +79,28 @@
         </div>
       </section>
 
+      <!-- Cabang -->
+      <section id="tab-branches" class="tab" hidden>
+        <header class="page-head">
+          <div><h1>Cabang</h1><p class="muted">Pelanggan memilih cabang sebelum memesan, atau membuka tautan khusus cabang (misalnya dari QR di meja). Setiap pesanan tercatat atas nama cabangnya.</p></div>
+          <button class="btn primary" id="add-branch" type="button">Tambah cabang</button>
+        </header>
+        <div id="branch-list" class="branch-list"></div>
+      </section>
+
       <!-- Pengaturan -->
       <section id="tab-settings" class="tab" hidden>
-        <header class="page-head"><div><h1>Pengaturan</h1><p class="muted">Lokasi restoran, radius pemesanan, dan informasi umum.</p></div></header>
+        <header class="page-head"><div><h1>Pengaturan</h1><p class="muted">Informasi umum, pajak, dan pembayaran QRIS.</p></div></header>
         <form id="settings-form" class="settings">
           <div class="panel">
-            <h2>Lokasi &amp; radius pemesanan</h2>
-            <p class="muted">Pelanggan hanya bisa memesan jika GPS mereka berada di dalam lingkaran. Klik peta atau geser pin untuk memindahkan titik pusat.</p>
-            <div id="map" role="application" aria-label="Peta lokasi restoran"></div>
-            <div class="grid2">
-              <label class="field"><span>Latitude</span><input id="s-lat" type="number" step="any" required></label>
-              <label class="field"><span>Longitude</span><input id="s-lng" type="number" step="any" required></label>
-              <label class="field"><span>Radius pemesanan (meter)</span><input id="s-radius" type="number" min="20" max="50000" step="10" required></label>
-              <label class="field"><span>Batas akurasi GPS (meter)</span><input id="s-acc" type="number" min="10" max="2000" step="10" required></label>
-            </div>
-            <div class="row-btns">
-              <button class="btn" id="use-me" type="button">Pakai lokasi saya sekarang</button>
-            </div>
-            <label class="check"><input type="checkbox" id="s-geo"> Aktifkan pembatasan radius</label>
-            <p class="hint">Batas akurasi menolak sinyal GPS yang terlalu kasar, misalnya ±800 m di dalam gedung. Nilai 100–150 m cocok untuk kebanyakan restoran.</p>
-          </div>
-
-          <div class="panel">
             <h2>Informasi restoran</h2>
+            <p class="muted">Nama dan slogan tampil di semua cabang. Alamat dan jam buka diatur per cabang di tab Cabang.</p>
             <label class="field"><span>Nama restoran</span><input id="s-name-in" maxlength="60" required></label>
             <label class="field"><span>Slogan</span><input id="s-tagline" maxlength="120"></label>
-            <label class="field"><span>Alamat</span><input id="s-address" maxlength="200"></label>
-            <label class="field"><span>Jam buka (teks)</span><input id="s-hours" maxlength="80"></label>
             <div class="grid2">
               <label class="field"><span>Pajak restoran (%)</span><input id="s-tax" type="number" min="0" max="30" step="0.5"></label>
             </div>
-            <label class="check"><input type="checkbox" id="s-open"> Restoran buka (menerima pesanan)</label>
+            <label class="check"><input type="checkbox" id="s-open"> Restoran buka (menerima pesanan di semua cabang)</label>
           </div>
 
           <div class="panel">
@@ -165,7 +156,17 @@
         </label>
         <label class="field"><span>Harga (Rp)</span><input id="m-price" type="number" min="0" max="10000000" step="500" required></label>
         <label class="field"><span>Emoji</span><input id="m-emoji" maxlength="8" placeholder="🍛"></label>
-        <label class="field"><span>URL foto (opsional)</span><input id="m-img" type="url" placeholder="https://…"></label>
+      </div>
+      <div class="field photo-field">
+        <span>Foto menu (opsional)</span>
+        <div class="photo-row">
+          <div class="photo-prev" id="m-photo-prev" aria-hidden="true"></div>
+          <div>
+            <label class="btn small file-btn"><input type="file" id="m-photo" accept="image/png,image/jpeg,image/webp" class="sr-only"><span id="m-photo-btn">Pilih foto</span></label>
+            <button class="btn small danger" id="m-photo-del" type="button" hidden>Hapus foto</button>
+            <p class="hint" id="m-photo-hint">PNG, JPG, atau WebP. Otomatis dikecilkan dan disimpan di database. Tanpa foto, emoji dipakai.</p>
+          </div>
+        </div>
       </div>
       <label class="check"><input type="checkbox" id="m-avail" checked> Tersedia</label>
       <div id="menu-err" class="notice bad" hidden role="alert"></div>
@@ -176,9 +177,26 @@
     </form>
   </dialog>
 
+  <!-- Dialog cabang -->
+  <dialog id="branch-dialog">
+    <form id="branch-form" method="dialog">
+      <h2 id="branch-dialog-title">Tambah cabang</h2>
+      <label class="field"><span>Nama cabang</span><input id="b-name" maxlength="60" required placeholder="Cabang Kemang"></label>
+      <label class="field"><span>Kode untuk tautan</span><input id="b-code" maxlength="30" required placeholder="kemang" autocapitalize="off" spellcheck="false"></label>
+      <p class="hint" id="b-link" style="margin-top:-6px"></p>
+      <label class="field"><span>Alamat</span><input id="b-address" maxlength="200"></label>
+      <label class="field"><span>Jam buka (teks)</span><input id="b-hours" maxlength="80"></label>
+      <label class="check"><input type="checkbox" id="b-open" checked> Cabang buka (menerima pesanan)</label>
+      <div id="branch-err" class="notice bad" hidden role="alert"></div>
+      <div class="dlg-foot">
+        <button class="btn" type="button" id="branch-cancel">Batal</button>
+        <button class="btn primary" type="submit">Simpan cabang</button>
+      </div>
+    </form>
+  </dialog>
+
   <div class="toast" id="toast" role="status" aria-live="polite"></div>
 
-  <script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"></script>
   <script src="/admin/admin.js"></script>
 </body>
 </html>
