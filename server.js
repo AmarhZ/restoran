@@ -21,6 +21,26 @@ const PORT = Number(process.env.PORT) || 3000;
 
 const { DATA_DIR, persistent } = require('./lib/paths');
 const PAY_WINDOW_MIN = 30; // batas waktu bayar jika pelanggan belum menekan "Saya sudah bayar"
+const qris = require('./lib/qris');
+const { EventEmitter } = require('events');
+
+// Penyiar kejadian pesanan: pelanggan dan admin menerima perubahan lewat Server-Sent Events,
+// jadi status berubah seketika tanpa menunggu putaran polling.
+const bus = new EventEmitter();
+bus.setMaxListeners(0);
+const emitOrder = o => { bus.emit('o:' + o.id, o); bus.emit('orders'); };
+let streams = 0;
+const MAX_STREAMS = 400;
+function openStream(req, res, onBeat) {
+  res.set({ 'Content-Type': 'text/event-stream; charset=utf-8', 'Cache-Control': 'no-cache, no-transform', Connection: 'keep-alive', 'X-Accel-Buffering': 'no' });
+  res.flushHeaders && res.flushHeaders();
+  res.write('retry: 3000\n\n');
+  streams++;
+  const beat = setInterval(() => { res.write(': ping\n\n'); if (onBeat) onBeat(); }, 25000);
+  let closed = false;
+  const close = fn => { if (closed) return; closed = true; clearInterval(beat); streams--; if (fn) fn(); };
+  return close;
+}
 const MAX_QRIS_BYTES = 2 * 1024 * 1024;
 const MAX_MEDIA_BYTES = 1536 * 1024;
 const QRIS_EXT = ['png', 'jpg', 'webp'];
@@ -56,7 +76,70 @@ function findBranch(key) {
 }
 const publicBranch = b => ({ id: b.id, code: b.code, name: b.name, address: b.address, hours: b.hours, open: !!b.open });
 
+// Menu tersedia di cabang bila menu aktif secara umum dan tidak ditandai habis di cabang itu.
+const availableAt = (m, b) => !!m.available && !(b && (b.soldOut || []).includes(m.id));
+
+const rid = () => crypto.randomBytes(3).toString('hex');
+
+// Opsi menu (level pedas, tambahan, ukuran): dibersihkan dan divalidasi dari input admin.
+function cleanOptions(raw) {
+  if (raw == null) return { value: [] };
+  if (!Array.isArray(raw) || raw.length > 6) return { error: 'Maksimal 6 grup pilihan per menu.' };
+  const out = [];
+  const gids = new Set();
+  for (const g of raw) {
+    const name = str(g && g.name, 40);
+    if (!name) return { error: 'Setiap grup pilihan perlu nama, mis. "Level pedas".' };
+    if (!Array.isArray(g.choices) || g.choices.length < 1 || g.choices.length > 12) return { error: `Grup "${name}" perlu 1 – 12 pilihan.` };
+    let id = /^[a-z0-9]{2,12}$/.test(g.id || '') && !gids.has(g.id) ? g.id : rid();
+    while (gids.has(id)) id = rid();
+    gids.add(id);
+    const cids = new Set();
+    const choices = [];
+    for (const c of g.choices) {
+      const cname = str(c && c.name, 40);
+      if (!cname) return { error: `Setiap pilihan di grup "${name}" perlu nama.` };
+      const price = Number(c.price || 0);
+      if (!Number.isInteger(price) || price < 0 || price > 1000000) return { error: `Harga tambahan "${cname}" harus 0 – 1.000.000.` };
+      let cid = /^[a-z0-9]{2,12}$/.test(c.id || '') && !cids.has(c.id) ? c.id : rid();
+      while (cids.has(cid)) cid = rid();
+      cids.add(cid);
+      choices.push({ id: cid, name: cname, price });
+    }
+    out.push({ id, name, type: g.type === 'multi' ? 'multi' : 'single', required: !!g.required, choices });
+  }
+  return { value: out };
+}
+
+// Cocokkan pilihan pelanggan dengan opsi menu. Harga tambahan selalu diambil dari data server.
+function resolveSelection(m, sel) {
+  const groups = m.options || [];
+  sel = sel && typeof sel === 'object' && !Array.isArray(sel) ? sel : {};
+  for (const gid of Object.keys(sel)) if (!groups.some(g => g.id === gid)) return { error: `Pilihan untuk "${m.name}" sudah berubah. Perbarui pesananmu.` };
+  const picked = [];
+  for (const g of groups) {
+    const raw = sel[g.id];
+    const ids = [...new Set((Array.isArray(raw) ? raw : raw ? [raw] : []).map(String))];
+    if (g.type === 'single' && ids.length > 1) return { error: `${g.name} untuk "${m.name}" hanya boleh satu pilihan.` };
+    if (g.required && !ids.length) return { error: `Pilih ${g.name.toLowerCase()} untuk "${m.name}".` };
+    for (const cid of ids) {
+      const ch = g.choices.find(c => c.id === cid);
+      if (!ch) return { error: `Pilihan untuk "${m.name}" sudah berubah. Perbarui pesananmu.` };
+      picked.push({ gid: g.id, cid, group: g.name, name: ch.name, price: ch.price });
+    }
+  }
+  return { picked };
+}
+
 const newOrderId = () => 'WS-' + Date.now().toString(36).toUpperCase() + '-' + crypto.randomBytes(6).toString('hex').toUpperCase();
+
+// QRIS dinamis: nominal pesanan disisipkan ke teks QRIS restoran, jadi pelanggan tidak perlu mengetik nominal.
+// Kosong jika teks QRIS belum tersedia atau admin mematikan fitur ini; halaman bayar lalu memakai gambar statis.
+function dynamicPayload(total) {
+  const q = qrisSource();
+  if (!q || !q.payload || db.settings.qrisDynamic === false) return '';
+  try { return qris.toDynamic(q.payload, total); } catch { return ''; }
+}
 
 function publicOrder(o) {
   return {
@@ -74,7 +157,8 @@ function publicOrder(o) {
       method: o.payment.method,
       expiresAt: o.payment.expiresAt,
       claimedAt: o.payment.claimedAt || null,
-      paidAt: o.payment.paidAt || null
+      paidAt: o.payment.paidAt || null,
+      qrPayload: o.status === 'pending_payment' ? dynamicPayload(o.total) : ''
     }
   };
 }
@@ -86,6 +170,7 @@ function expireIfNeeded(order) {
       Date.now() > new Date(order.payment.expiresAt).getTime() + 60000) {
     order.status = 'expired';
     db.save();
+    emitOrder(order);
   }
 }
 
@@ -167,8 +252,13 @@ app.put('/api/admin/qris', adminAuth, express.json({ limit: '3mb' }), (req, res)
   removeQrisFiles(ext);
   db.settings.qrisImage = `qris.${ext}`;
   db.settings.qrisVersion = Date.now();
+  // Teks QRIS ikut disimpan jika terbaca dari gambar; jika tidak, kosongkan agar tidak memakai teks QRIS lama.
+  const pl = req.body && typeof req.body.payload === 'string' ? req.body.payload.trim() : '';
+  const chk = pl ? qris.validate(pl) : null;
+  db.settings.qrisPayload = chk && chk.ok ? pl : '';
+  if (chk && chk.ok && chk.merchant && !db.settings.qrisMerchant) db.settings.qrisMerchant = chk.merchant;
   db.save();
-  res.json({ qrisImage: db.settings.qrisImage, qrisVersion: db.settings.qrisVersion });
+  res.json({ qrisImage: db.settings.qrisImage, qrisVersion: db.settings.qrisVersion, dynamic: !!db.settings.qrisPayload });
 });
 
 // Unggah foto menu. Browser admin mengecilkan gambar dulu (maks. ±900 px), server tetap membatasi ukuran.
@@ -198,24 +288,28 @@ app.get('/api/config', (req, res) => {
     name: s.name, tagline: s.tagline, address: s.address, hours: s.hours,
     branches: db.branches.map(publicBranch),
     open: s.open, taxPercent: s.taxPercent,
-    payment: (() => { const q = qrisSource(); return { ready: !!q, merchant: q ? q.merchant : '', version: q ? q.version : 0 }; })()
+    payment: (() => { const q = qrisSource(); return { ready: !!q, merchant: q ? q.merchant : '', version: q ? q.version : 0, dynamic: !!dynamicPayload(1000) }; })()
   });
 });
 
+// Menu untuk satu cabang (?cabang=kode): menu yang habis di cabang itu ditandai tidak tersedia.
 app.get('/api/menu', (req, res) => {
-  res.json(db.menu.map(m => ({ id: m.id, category: m.category, name: m.name, desc: m.desc, price: m.price, emoji: m.emoji, imageUrl: menuImage(m), available: m.available })));
+  const b = findBranch(req.query.cabang);
+  res.json(db.menu.map(m => ({ id: m.id, category: m.category, name: m.name, desc: m.desc, price: m.price, emoji: m.emoji, imageUrl: menuImage(m), available: availableAt(m, b), options: m.options || [] })));
 });
 
 // QRIS yang dipakai: hasil unggahan admin; jika belum ada, QRIS bawaan project (assets/qris-default.png).
 // QRIS bawaan ikut ter-deploy bersama kode, jadi tetap ada walau disk hosting dikosongkan.
 const DEFAULT_QRIS = path.join(__dirname, 'assets', 'qris-default.png');
-const DEFAULT_MERCHANT = (() => { try { return String(JSON.parse(fs.readFileSync(path.join(__dirname, 'assets', 'qris-default.json'), 'utf8')).merchant || ''); } catch { return ''; } })();
+const DEFAULT_META = (() => { try { return JSON.parse(fs.readFileSync(path.join(__dirname, 'assets', 'qris-default.json'), 'utf8')); } catch { return {}; } })();
+const DEFAULT_MERCHANT = String(DEFAULT_META.merchant || '');
+const DEFAULT_PAYLOAD = qris.validate(DEFAULT_META.payload).ok ? DEFAULT_META.payload : '';
 function qrisSource() {
   const s = db.settings;
   const m = /^qris\.(png|jpg|webp)$/.exec(s.qrisImage || '');
   const up = m && path.join(DATA_DIR, m[0]);
-  if (up && fs.existsSync(up)) return { file: up, uploaded: true, merchant: s.qrisMerchant || '', version: s.qrisVersion || 0 };
-  if (fs.existsSync(DEFAULT_QRIS)) return { file: DEFAULT_QRIS, uploaded: false, merchant: s.qrisMerchant || DEFAULT_MERCHANT, version: 1 };
+  if (up && fs.existsSync(up)) return { file: up, uploaded: true, merchant: s.qrisMerchant || '', version: s.qrisVersion || 0, payload: s.qrisPayload || '' };
+  if (fs.existsSync(DEFAULT_QRIS)) return { file: DEFAULT_QRIS, uploaded: false, merchant: s.qrisMerchant || DEFAULT_MERCHANT, version: 1, payload: DEFAULT_PAYLOAD };
   return null;
 }
 
@@ -255,24 +349,32 @@ app.post('/api/orders', limiter(10, 60000), (req, res) => {
   if (!Array.isArray(body.items) || body.items.length === 0 || body.items.length > 50) {
     return res.status(400).json({ error: 'Pesanan kosong.' });
   }
+  // Baris pesanan digabung bila menu dan pilihannya sama.
   const merged = new Map();
   for (const it of body.items) {
     const qty = Number(it && it.qty);
     if (!it || typeof it.id !== 'string' || !Number.isInteger(qty) || qty < 1 || qty > 20) {
       return res.status(400).json({ error: 'Data pesanan tidak valid.' });
     }
-    const cur = merged.get(it.id) || { qty: 0, note: '' };
+    const m = db.menu.find(x => x.id === it.id);
+    if (!m || !availableAt(m, branch)) return res.status(409).json({ error: `Menu "${m ? m.name : it.id}" sedang habis di ${branch.name}. Perbarui pesananmu.` });
+    const r = resolveSelection(m, it.sel);
+    if (r.error) return res.status(409).json({ error: r.error });
+    const key = m.id + '|' + r.picked.map(p => p.gid + ':' + p.cid).sort().join(',');
+    const cur = merged.get(key) || { m, picked: r.picked, qty: 0, note: '' };
     cur.qty += qty;
     cur.note = cur.note || str(it.note, 100);
-    merged.set(it.id, cur);
+    merged.set(key, cur);
   }
 
   const items = [];
-  for (const [id, v] of merged) {
-    const m = db.menu.find(x => x.id === id);
-    if (!m || !m.available) return res.status(409).json({ error: `Menu "${m ? m.name : id}" sedang tidak tersedia. Perbarui pesananmu.` });
+  for (const v of merged.values()) {
     if (v.qty > 20) return res.status(400).json({ error: 'Maksimal 20 porsi per menu.' });
-    items.push({ id: m.id, name: m.name, price: m.price, qty: v.qty, note: v.note });
+    const extra = v.picked.reduce((a, p) => a + p.price, 0);
+    items.push({
+      id: v.m.id, name: v.m.name, price: v.m.price + extra, basePrice: v.m.price, qty: v.qty, note: v.note,
+      options: v.picked.map(p => ({ group: p.group, name: p.name, price: p.price }))
+    });
   }
 
   // Harga selalu dihitung ulang di server dari daftar menu.
@@ -292,6 +394,7 @@ app.post('/api/orders', limiter(10, 60000), (req, res) => {
   };
   db.orders.push(order);
   db.save();
+  emitOrder(order);
   res.status(201).json(publicOrder(order));
 });
 
@@ -311,8 +414,28 @@ app.post('/api/orders/:id/claim', limiter(20, 60000), (req, res) => {
   if (!order.payment.claimedAt) {
     order.payment.claimedAt = new Date().toISOString();
     db.save();
+    emitOrder(order);
   }
   res.json(publicOrder(order));
+});
+
+// Aliran status untuk satu pesanan (halaman bayar pelanggan).
+app.get('/api/orders/:id/events', (req, res) => {
+  const order = db.orders.find(o => o.id === req.params.id);
+  if (!order) return res.status(404).json({ error: 'Pesanan tidak ditemukan.' });
+  if (streams >= MAX_STREAMS) return res.status(503).json({ error: 'Terlalu banyak koneksi. Coba lagi sebentar.' });
+  let last = '';
+  const send = () => {
+    const data = JSON.stringify(publicOrder(order));
+    if (data === last) return;
+    last = data;
+    res.write(`event: order\ndata: ${data}\n\n`);
+  };
+  const close = openStream(req, res, () => { expireIfNeeded(order); send(); });
+  const on = () => send();
+  bus.on('o:' + order.id, on);
+  send();
+  req.on('close', () => close(() => bus.off('o:' + order.id, on)));
 });
 
 // ---------- Admin ----------
@@ -345,6 +468,17 @@ admin.post('/password', limiter(8, 10 * 60000), (req, res) => {
   res.json({ token: issue() });
 });
 
+// Aliran untuk admin: tanda "ada perubahan pesanan"; browser lalu memuat ulang daftar.
+admin.get('/stream', (req, res) => {
+  if (streams >= MAX_STREAMS) return res.status(503).json({ error: 'Terlalu banyak koneksi.' });
+  const close = openStream(req, res);
+  let timer = null;
+  const on = () => { clearTimeout(timer); timer = setTimeout(() => res.write('event: orders\ndata: 1\n\n'), 150); };
+  bus.on('orders', on);
+  res.write('event: ready\ndata: 1\n\n');
+  req.on('close', () => close(() => { clearTimeout(timer); bus.off('orders', on); }));
+});
+
 admin.get('/orders', (req, res) => {
   db.orders.filter(o => o.status === 'pending_payment').forEach(expireIfNeeded);
   const list = [...db.orders].reverse().slice(0, 300).map(o => ({
@@ -372,6 +506,7 @@ admin.patch('/orders/:id', (req, res) => {
   order.status = next;
   if (next === 'paid') order.payment.paidAt = new Date().toISOString();
   db.save();
+  emitOrder(order);
   res.json({ ok: true, status: next });
 });
 
@@ -397,6 +532,7 @@ function readMenuBody(b, partial) {
     out.image = id;
   }
   if (b.available !== undefined) out.available = !!b.available;
+  if (b.options !== undefined) { const o = cleanOptions(b.options); if (o.error) return { error: o.error }; out.options = o.value; }
   return { value: out };
 }
 
@@ -404,7 +540,7 @@ admin.get('/menu', (req, res) => res.json(db.menu.map(m => ({ ...m, photo: menuI
 admin.post('/menu', (req, res) => {
   const r = readMenuBody(req.body || {}, false);
   if (r.error) return res.status(400).json({ error: r.error });
-  const item = { id: 'm-' + crypto.randomBytes(4).toString('hex'), desc: '', emoji: '🍽️', available: true, ...r.value };
+  const item = { id: 'm-' + crypto.randomBytes(4).toString('hex'), desc: '', emoji: '🍽️', available: true, options: [], ...r.value };
   db.menu.push(item);
   db.save();
   pruneMedia();
@@ -423,7 +559,8 @@ admin.put('/menu/:id', (req, res) => {
 admin.delete('/menu/:id', (req, res) => {
   const i = db.menu.findIndex(m => m.id === req.params.id);
   if (i < 0) return res.status(404).json({ error: 'Menu tidak ditemukan.' });
-  db.menu.splice(i, 1);
+  const gone = db.menu.splice(i, 1)[0];
+  for (const b of db.branches) b.soldOut = (b.soldOut || []).filter(x => x !== gone.id);
   db.save();
   pruneMedia();
   res.json({ ok: true });
@@ -453,7 +590,7 @@ admin.post('/branches', (req, res) => {
   if (db.branches.length >= 50) return res.status(400).json({ error: 'Maksimal 50 cabang.' });
   const r = readBranchBody(req.body || {}, null);
   if (r.error) return res.status(400).json({ error: r.error });
-  const item = { id: 'b-' + crypto.randomBytes(4).toString('hex'), address: '', hours: '', open: true, ...r.value };
+  const item = { id: 'b-' + crypto.randomBytes(4).toString('hex'), address: '', hours: '', open: true, soldOut: [], ...r.value };
   db.branches.push(item);
   db.save();
   res.status(201).json(item);
@@ -467,6 +604,18 @@ admin.put('/branches/:id', (req, res) => {
   db.save();
   res.json(item);
 });
+// Tandai menu habis / tersedia lagi di satu cabang saja.
+admin.put('/branches/:id/stock', (req, res) => {
+  const b = db.branches.find(x => x.id === req.params.id);
+  if (!b) return res.status(404).json({ error: 'Cabang tidak ditemukan.' });
+  const mid = str(req.body && req.body.menu, 40);
+  if (!db.menu.some(m => m.id === mid)) return res.status(404).json({ error: 'Menu tidak ditemukan.' });
+  const set = new Set(b.soldOut || []);
+  if (req.body.available === false) set.add(mid); else set.delete(mid);
+  b.soldOut = [...set];
+  db.save();
+  res.json({ ok: true, soldOut: b.soldOut });
+});
 admin.delete('/branches/:id', (req, res) => {
   const i = db.branches.findIndex(b => b.id === req.params.id);
   if (i < 0) return res.status(404).json({ error: 'Cabang tidak ditemukan.' });
@@ -476,8 +625,21 @@ admin.delete('/branches/:id', (req, res) => {
   res.json({ ok: true });
 });
 
+// Atur teks QRIS tanpa mengunggah ulang gambar (mis. ditempel manual).
+admin.put('/qris-payload', (req, res) => {
+  const pl = String((req.body && req.body.payload) || '').trim();
+  if (!pl) { db.settings.qrisPayload = ''; db.save(); return res.json({ ok: true, dynamic: false }); }
+  const chk = qris.validate(pl);
+  if (!chk.ok) return res.status(400).json({ error: chk.error });
+  db.settings.qrisPayload = pl;
+  if (chk.merchant && !db.settings.qrisMerchant) db.settings.qrisMerchant = chk.merchant;
+  db.save();
+  res.json({ ok: true, dynamic: true, merchant: chk.merchant });
+});
+
 admin.delete('/qris', (req, res) => {
   removeQrisFiles();
+  db.settings.qrisPayload = '';
   db.settings.qrisImage = '';
   db.save();
   res.json({ ok: true });
@@ -485,7 +647,8 @@ admin.delete('/qris', (req, res) => {
 
 admin.get('/settings', (req, res) => {
   const q = qrisSource();
-  res.json({ ...db.settings, qrisReady: !!q, qrisIsDefault: !!q && !q.uploaded, qrisDefaultMerchant: DEFAULT_MERCHANT });
+  const { qrisPayload, ...pub } = db.settings;
+  res.json({ ...pub, qrisReady: !!q, qrisIsDefault: !!q && !q.uploaded, qrisDefaultMerchant: DEFAULT_MERCHANT, qrisHasPayload: !!(q && q.payload), qrisDynamic: db.settings.qrisDynamic !== false });
 });
 admin.put('/settings', (req, res) => {
   const b = req.body || {};
@@ -502,12 +665,122 @@ admin.put('/settings', (req, res) => {
     next.taxPercent = t;
   }
   if (b.open !== undefined) next.open = !!b.open;
+  if (b.qrisDynamic !== undefined) next.qrisDynamic = !!b.qrisDynamic;
   Object.assign(db.settings, next);
   db.save();
-  res.json(db.settings);
+  const { qrisPayload, ...pub } = db.settings;
+  res.json(pub);
+});
+
+// ---- Laporan penjualan ----
+// Pesanan dihitung sebagai penjualan sejak kasir mengonfirmasi pembayaran (paid dan sesudahnya).
+const SOLD = ['paid', 'preparing', 'ready', 'completed'];
+function reportQuery(q) {
+  const tz = Math.max(-720, Math.min(840, parseInt(q.tz, 10) || 0)); // menit di depan UTC
+  const dayOf = t => new Date(t + tz * 60000).toISOString().slice(0, 10);
+  const today = dayOf(Date.now());
+  const ok = d => /^\d{4}-\d{2}-\d{2}$/.test(d || '') && !Number.isNaN(Date.parse(d));
+  let to = ok(q.to) ? q.to : today;
+  let from = ok(q.from) ? q.from : dayOf(Date.parse(to) - 6 * 86400000 + tz * 60000);
+  if (from > to) [from, to] = [to, from];
+  if (Date.parse(to) - Date.parse(from) > 365 * 86400000) from = dayOf(Date.parse(to) - 365 * 86400000 + tz * 60000);
+  const code = String(q.cabang || 'all').toLowerCase();
+  const branch = code === 'all' ? null : findBranch(code);
+  const list = db.orders.filter(o => {
+    if (!SOLD.includes(o.status)) return false;
+    const d = dayOf(Date.parse((o.payment && o.payment.paidAt) || o.createdAt));
+    if (d < from || d > to) return false;
+    return !branch || (o.branch && o.branch.id === branch.id);
+  }).sort((a, b) => Date.parse((a.payment && a.payment.paidAt) || a.createdAt) - Date.parse((b.payment && b.payment.paidAt) || b.createdAt));
+  return { tz, dayOf, from, to, branch, code: branch ? branch.code : 'all', list };
+}
+
+admin.get('/report', (req, res) => {
+  const r = reportQuery(req.query);
+  const totals = { orders: r.list.length, items: 0, subtotal: 0, tax: 0, revenue: 0 };
+  const byBranch = new Map(), byDay = new Map(), top = new Map();
+  for (const o of r.list) {
+    const n = o.items.reduce((a, i) => a + i.qty, 0);
+    totals.items += n; totals.subtotal += o.subtotal; totals.tax += o.tax; totals.revenue += o.total;
+    const bk = o.branch ? o.branch.id : '-';
+    const b = byBranch.get(bk) || { code: o.branch ? o.branch.code : '-', name: o.branch ? o.branch.name : 'Tanpa cabang', orders: 0, items: 0, revenue: 0 };
+    b.orders++; b.items += n; b.revenue += o.total; byBranch.set(bk, b);
+    const d = r.dayOf(Date.parse((o.payment && o.payment.paidAt) || o.createdAt));
+    const dd = byDay.get(d) || { date: d, orders: 0, revenue: 0 };
+    dd.orders++; dd.revenue += o.total; byDay.set(d, dd);
+    for (const i of o.items) {
+      const t = top.get(i.id) || { name: i.name, qty: 0, revenue: 0 };
+      t.qty += i.qty; t.revenue += i.price * i.qty; top.set(i.id, t);
+    }
+  }
+  const days = [];
+  for (let t = Date.parse(r.from); t <= Date.parse(r.to); t += 86400000) { const k = new Date(t).toISOString().slice(0, 10); days.push(byDay.get(k) || { date: k, orders: 0, revenue: 0 }); }
+  const cancelled = db.orders.filter(o => (o.status === 'cancelled' || o.status === 'expired') && (!r.branch || (o.branch && o.branch.id === r.branch.id)) && (() => { const d = r.dayOf(Date.parse(o.createdAt)); return d >= r.from && d <= r.to; })()).length;
+  res.json({
+    from: r.from, to: r.to, cabang: r.code, totals: { ...totals, avg: totals.orders ? Math.round(totals.revenue / totals.orders) : 0, cancelled },
+    byBranch: [...byBranch.values()].sort((a, b) => b.revenue - a.revenue),
+    byDay: days,
+    top: [...top.values()].sort((a, b) => b.qty - a.qty || b.revenue - a.revenue).slice(0, 10)
+  });
+});
+
+const csvCell = v => {
+  let t = String(v ?? '');
+  if (/^[=+\-@\t\r]/.test(t) && !/^-?\d+([.,]\d+)?$/.test(t)) t = "'" + t; // cegah injeksi rumus di Excel
+  return /[",\n\r;]/.test(t) ? '"' + t.replace(/"/g, '""') + '"' : t;
+};
+admin.get('/report.csv', (req, res) => {
+  const r = reportQuery(req.query);
+  const type = req.query.jenis === 'item' ? 'item' : 'pesanan';
+  const stamp = t => { const d = new Date(Date.parse(t) + r.tz * 60000).toISOString(); return [d.slice(0, 10), d.slice(11, 16)]; };
+  const rows = [];
+  if (type === 'pesanan') {
+    rows.push(['Tanggal', 'Jam', 'Kode', 'Cabang', 'Meja', 'Pemesan', 'Status', 'Item', 'Subtotal', 'Pajak', 'Total']);
+    for (const o of r.list) {
+      const [d, h] = stamp((o.payment && o.payment.paidAt) || o.createdAt);
+      const itemTxt = o.items.map(i => `${i.qty}x ${i.name}${i.options && i.options.length ? ' (' + i.options.map(x => x.name).join(', ') + ')' : ''}`).join('; ');
+      rows.push([d, h, o.id, o.branch ? o.branch.name : '', o.customer.table, o.customer.name, o.status, itemTxt, o.subtotal, o.tax, o.total]);
+    }
+  } else {
+    rows.push(['Tanggal', 'Kode', 'Cabang', 'Menu', 'Pilihan', 'Jumlah', 'Harga satuan', 'Subtotal', 'Catatan']);
+    for (const o of r.list) {
+      const [d] = stamp((o.payment && o.payment.paidAt) || o.createdAt);
+      for (const i of o.items) rows.push([d, o.id, o.branch ? o.branch.name : '', i.name, (i.options || []).map(x => x.name).join(', '), i.qty, i.price, i.price * i.qty, i.note || '']);
+    }
+  }
+  const body = '﻿' + rows.map(r2 => r2.map(csvCell).join(',')).join('\r\n') + '\r\n';
+  res.set({ 'Content-Type': 'text/csv; charset=utf-8', 'Content-Disposition': `attachment; filename="penjualan-${type}-${r.code}-${r.from}_${r.to}.csv"`, 'Cache-Control': 'no-store' });
+  res.send(body);
 });
 
 app.use('/api/admin', admin);
+
+// Service worker: versi cache mengikuti perubahan file di public/, jadi pembaruan situs ikut menyegarkan cache.
+const SW_VERSION = (() => {
+  let latest = 0;
+  const walk = d => { for (const f of fs.readdirSync(d, { withFileTypes: true })) { const p = path.join(d, f.name); if (f.isDirectory()) walk(p); else latest = Math.max(latest, fs.statSync(p).mtimeMs); } };
+  try { walk(path.join(__dirname, 'public')); } catch { latest = Date.now(); }
+  return Math.round(latest).toString(36);
+})();
+app.get('/sw.js', (req, res) => {
+  let src = '';
+  try { src = fs.readFileSync(path.join(__dirname, 'public', 'sw.js'), 'utf8'); } catch { return res.status(404).end(); }
+  res.set({ 'Content-Type': 'application/javascript; charset=utf-8', 'Cache-Control': 'no-cache', 'Service-Worker-Allowed': '/' });
+  res.send(src.split('__VERSION__').join(SW_VERSION));
+});
+app.get('/manifest.webmanifest', (req, res) => {
+  res.set({ 'Content-Type': 'application/manifest+json; charset=utf-8', 'Cache-Control': 'no-cache' });
+  res.json({
+    name: db.settings.name, short_name: db.settings.name.slice(0, 12), description: db.settings.tagline || 'Pesan dari meja, bayar dengan QRIS.',
+    lang: 'id', start_url: '/?src=pwa', scope: '/', display: 'standalone', orientation: 'portrait',
+    background_color: '#efe8dd', theme_color: '#2c365a',
+    icons: [
+      { src: '/img/icon-192.png', sizes: '192x192', type: 'image/png', purpose: 'any' },
+      { src: '/img/icon-512.png', sizes: '512x512', type: 'image/png', purpose: 'any' },
+      { src: '/img/icon-maskable-512.png', sizes: '512x512', type: 'image/png', purpose: 'maskable' }
+    ]
+  });
+});
 
 // ---------- Statis ----------
 app.use(express.static(path.join(__dirname, 'public'), { extensions: ['html'], maxAge: '5m' }));

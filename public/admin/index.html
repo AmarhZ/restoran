@@ -44,6 +44,7 @@
         <button data-tab="orders" aria-current="page">Pesanan <span class="badge" id="orders-badge" hidden>0</span></button>
         <button data-tab="menu">Menu</button>
         <button data-tab="branches">Cabang</button>
+        <button data-tab="report">Laporan</button>
         <button data-tab="settings">Pengaturan</button>
       </nav>
       <div class="side-foot">
@@ -69,13 +70,42 @@
       <section id="tab-menu" class="tab" hidden>
         <header class="page-head">
           <div><h1>Menu</h1><p class="muted">Kelola makanan, minuman, dan snack.</p></div>
-          <button class="btn primary" id="add-menu" type="button">Tambah menu</button>
+          <div class="head-tools"><label class="field inline"><span class="sr-only">Stok</span><select id="stock-branch" aria-label="Atur ketersediaan untuk"></select></label><button class="btn primary" id="add-menu" type="button">Tambah menu</button></div>
         </header>
+        <p class="hint" id="stock-hint" style="margin:0 0 12px"></p>
         <div class="table-wrap">
           <table class="tbl">
             <thead><tr><th></th><th>Nama</th><th>Kategori</th><th class="r">Harga</th><th>Tersedia</th><th></th></tr></thead>
             <tbody id="menu-rows"></tbody>
           </table>
+        </div>
+      </section>
+
+      <!-- Laporan -->
+      <section id="tab-report" class="tab" hidden>
+        <header class="page-head">
+          <div><h1>Laporan penjualan</h1><p class="muted">Dihitung dari pesanan yang pembayarannya sudah dikonfirmasi kasir.</p></div>
+        </header>
+        <form id="report-form" class="report-bar">
+          <label class="field inline"><span>Dari</span><input type="date" id="r-from" required></label>
+          <label class="field inline"><span>Sampai</span><input type="date" id="r-to" required></label>
+          <label class="field inline"><span>Cabang</span><select id="r-branch"></select></label>
+          <div class="chips" id="r-presets" style="margin:0">
+            <button type="button" class="chip" data-days="0">Hari ini</button>
+            <button type="button" class="chip" data-days="6">7 hari</button>
+            <button type="button" class="chip" data-days="29">30 hari</button>
+          </div>
+        </form>
+        <div class="stats rstats" id="r-stats"></div>
+        <div class="report-grid">
+          <div class="panel"><h2>Per hari</h2><div id="r-days" class="bars"></div></div>
+          <div class="panel"><h2>Per cabang</h2><div id="r-branches"></div></div>
+          <div class="panel"><h2>Menu terlaris</h2><div id="r-top"></div></div>
+        </div>
+        <div class="report-export">
+          <span class="muted">Ekspor CSV (bisa dibuka di Excel / Google Sheets):</span>
+          <button class="btn small" type="button" data-csv="pesanan">Satu baris per pesanan</button>
+          <button class="btn small" type="button" data-csv="item">Satu baris per menu</button>
         </div>
       </section>
 
@@ -114,6 +144,16 @@
                 <p class="hint">PNG, JPG, atau WebP, maksimal 2 MB. Gambar langsung tersimpan setelah dipilih.</p>
                 <p class="hint" id="qris-note" role="status"></p>
               </div>
+            </div>
+            <div class="field">
+              <label class="check"><input type="checkbox" id="s-dynamic"> QR dengan nominal terisi otomatis</label>
+              <p class="hint" id="qris-dyn-note" role="status"></p>
+              <details class="qris-text">
+                <summary>Teks QRIS (untuk nominal otomatis)</summary>
+                <p class="hint">Teks ini dibaca otomatis dari gambar yang kamu unggah. Jika tidak terbaca, tempel teksnya di sini (biasanya diawali <code>000201</code>).</p>
+                <textarea id="s-payload" rows="3" spellcheck="false" placeholder="00020101021126…"></textarea>
+                <button class="btn small" id="s-payload-save" type="button">Simpan teks QRIS</button>
+              </details>
             </div>
             <label class="field"><span>Nama merchant (ditampilkan ke pelanggan)</span><input id="s-merchant" maxlength="80" placeholder="Contoh: WARUNG SENJA"></label>
             <p class="hint">Pelanggan bisa mencocokkan nama ini dengan nama penerima yang muncul di aplikasi bayar mereka. Tekan "Simpan pengaturan" untuk menyimpan nama ini.</p>
@@ -163,12 +203,38 @@
           <div class="photo-prev" id="m-photo-prev" aria-hidden="true"></div>
           <div>
             <label class="btn small file-btn"><input type="file" id="m-photo" accept="image/png,image/jpeg,image/webp" class="sr-only"><span id="m-photo-btn">Pilih foto</span></label>
+            <button class="btn small" id="m-photo-adjust" type="button" hidden>Atur posisi</button>
             <button class="btn small danger" id="m-photo-del" type="button" hidden>Hapus foto</button>
             <p class="hint" id="m-photo-hint">PNG, JPG, atau WebP. Otomatis dikecilkan dan disimpan di database. Tanpa foto, emoji dipakai.</p>
           </div>
         </div>
+        <div class="crop" id="crop" hidden>
+          <div class="crop-frame" id="crop-frame" tabindex="0" role="application" aria-label="Bingkai foto. Seret untuk menggeser, panah keyboard untuk menggeser, plus dan minus untuk zoom.">
+            <img id="crop-img" alt="" draggable="false">
+            <div class="crop-mask" aria-hidden="true"></div>
+          </div>
+          <div class="crop-tools">
+            <label class="crop-zoom"><span>Zoom</span><input type="range" id="crop-zoom" min="1" max="3" step="0.01" value="1" aria-label="Zoom foto"></label>
+            <p class="hint">Seret foto untuk memposisikannya. Bagian di luar bingkai terpotong, dan bentuk lengkung ini sama dengan tampilan di menu.</p>
+            <div class="crop-actions">
+              <button class="btn small" id="crop-cancel" type="button">Batal</button>
+              <button class="btn small primary" id="crop-apply" type="button">Pakai foto ini</button>
+            </div>
+          </div>
+        </div>
       </div>
-      <label class="check"><input type="checkbox" id="m-avail" checked> Tersedia</label>
+      <div class="field opts-field">
+        <span>Pilihan menu (opsional)</span>
+        <p class="hint">Level pedas, tambahan, ukuran, dan sejenisnya. Pelanggan memilih sebelum menu masuk ke pesanan.</p>
+        <div id="m-opts"></div>
+        <div class="opts-add">
+          <button class="btn small" type="button" id="opt-add-group">Tambah grup pilihan</button>
+          <button class="btn small" type="button" data-preset="pedas">+ Level pedas</button>
+          <button class="btn small" type="button" data-preset="ukuran">+ Ukuran</button>
+          <button class="btn small" type="button" data-preset="tambahan">+ Tambahan</button>
+        </div>
+      </div>
+      <label class="check"><input type="checkbox" id="m-avail" checked> Tersedia (di semua cabang)</label>
       <div id="menu-err" class="notice bad" hidden role="alert"></div>
       <div class="dlg-foot">
         <button class="btn" type="button" id="menu-cancel">Batal</button>

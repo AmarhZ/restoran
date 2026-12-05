@@ -26,13 +26,20 @@
   }
 
   const shortCode = o => o.id.slice(-6);
+  const reduce = window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+  const loaded = {};
+  const loadScript = src => loaded[src] || (loaded[src] = new Promise((ok, no) => {
+    const s = document.createElement('script'); s.src = src; s.onload = ok; s.onerror = () => no(new Error('gagal memuat ' + src));
+    document.head.appendChild(s);
+  }));
+  let useStatic = false; // pelanggan memilih QRIS biasa jika QR bernominal tidak terbaca e-wallet-nya
   const qrisUrl = () => `/api/qris?v=${encodeURIComponent(config.payment.version)}`;
 
   function summary(o) {
     return `<div class="panel">
       <h2>Rincian pesanan</h2>
       <p class="muted" style="margin:0 0 12px">Kode <strong>${esc(shortCode(o))}</strong>${o.branch ? ` · ${esc(o.branch.name)}` : ''} · atas nama ${esc(o.customer.name)}${o.customer.table ? ` · meja ${esc(o.customer.table)}` : ''}</p>
-      ${o.items.map(i => `<div class="sum-line"><span>${i.qty}× ${esc(i.name)}${i.note ? `<br><small class="muted">${esc(i.note)}</small>` : ''}</span><span>${rp(i.price * i.qty)}</span></div>`).join('')}
+      ${o.items.map(i => `<div class="sum-line"><span>${i.qty}× ${esc(i.name)}${i.options && i.options.length ? `<br><small class="muted">${esc(i.options.map(x => x.name).join(', '))}</small>` : ''}${i.note ? `<br><small class="muted">${esc(i.note)}</small>` : ''}</span><span>${rp(i.price * i.qty)}</span></div>`).join('')}
       <div class="sum-line"><span>Subtotal</span><span>${rp(o.subtotal)}</span></div>
       ${o.tax > 0 ? `<div class="sum-line"><span>Pajak ${esc(o.taxPercent)}%</span><span>${rp(o.tax)}</span></div>` : ''}
       <div class="sum-line total"><span>Total</span><span>${rp(o.total)}</span></div>
@@ -55,21 +62,18 @@
         ? '<p class="muted" style="margin:0">Kasir sedang memeriksa pembayaranmu. Halaman ini berubah sendiri setelah pembayaran dikonfirmasi.</p><p class="waiting"><span class="dots" aria-hidden="true"><i></i><i></i><i></i></span>Menunggu kasir memeriksa</p>'
         : '<p class="muted" style="margin:0">Selesaikan dalam <span class="countdown" id="cd">--:--</span>, lalu tekan tombol <strong>Saya sudah bayar</strong>.</p>'}
       <div class="big-total">${rp(o.total)}</div>
-      <p class="muted" style="margin:4px 0 0">Masukkan nominal tepat seperti di atas.</p>
+      <p class="muted" id="amt-note" style="margin:4px 0 0"></p>
 
-      <div class="qr-box" id="qr"><img src="${qrisUrl()}" alt="Kode QRIS${merchant ? ' ' + esc(merchant) : ''}"></div>
+      <div class="qr-box" id="qr"></div>
       ${merchant ? `<p class="muted" style="text-align:center;margin:0 0 4px">Penerima: <strong>${esc(merchant)}</strong></p>` : ''}
+      <p class="qr-switch" id="qr-switch" hidden><button class="link-btn" id="qr-toggle" type="button"></button></p>
 
-      <ol class="how">
-        <li>Buka e-wallet atau m-banking, pilih <strong>Scan QR</strong>.</li>
-        <li>Arahkan ke kode di atas, lalu ketik nominal <strong>${rp(o.total)}</strong>.</li>
-        <li>Setelah berhasil, tekan <strong>Saya sudah bayar</strong>.</li>
-      </ol>
+      <ol class="how" id="how"></ol>
 
       ${claimed ? '' : '<button class="btn block" id="claim-btn" type="button">Saya sudah bayar</button>'}
       <div class="pay-tools">
         <button class="btn alt" id="copy-amt" type="button">Salin nominal</button>
-        <a class="btn alt" href="${qrisUrl()}" download="qris-${esc(config.name.replace(/\s+/g, '-').toLowerCase())}">Simpan gambar QRIS</a>
+        <a class="btn alt" id="save-qr" href="${qrisUrl()}" download="qris-${esc(config.name.replace(/\s+/g, '-').toLowerCase())}">Simpan gambar QRIS</a>
       </div>
       <p class="muted" style="margin:14px 0 0;font-size:.88rem">Membayar dari ponsel yang sama? Simpan gambar QRIS, lalu pilih dari galeri di menu Scan QR e-wallet-mu.</p>
     </div>`;
@@ -120,9 +124,55 @@
     }
   }
 
+  // Gambar QR dinamis (nominal sudah terisi) di browser; gagal atau dimatikan -> gambar QRIS statis.
+  async function drawQr() {
+    const box = $('#qr'); if (!box) return;
+    const o = order, payload = o.payment.qrPayload;
+    const staticImg = () => {
+      box.innerHTML = `<img src="${qrisUrl()}" alt="Kode QRIS${config.payment.merchant ? ' ' + esc(config.payment.merchant) : ''}">`;
+      const img = box.querySelector('img');
+      img.addEventListener('error', () => { box.textContent = 'Gambar QRIS tidak dapat dimuat. Minta bantuan kasir.'; });
+      $('#amt-note').textContent = 'Masukkan nominal tepat seperti di atas.';
+      $('#how').innerHTML = `<li>Buka e-wallet atau m-banking, pilih <strong>Scan QR</strong>.</li>
+        <li>Arahkan ke kode di atas, lalu ketik nominal <strong>${rp(o.total)}</strong>.</li>
+        <li>Setelah berhasil, tekan <strong>Saya sudah bayar</strong>.</li>`;
+      const save = $('#save-qr'); save.href = qrisUrl(); save.removeAttribute('data-dyn');
+    };
+    const sw = $('#qr-switch'), tg = $('#qr-toggle');
+    if (!payload) { sw.hidden = true; return staticImg(); }
+    sw.hidden = false;
+    if (useStatic) { tg.textContent = 'Kembali ke QR dengan nominal otomatis'; return staticImg(); }
+    tg.textContent = 'QR tidak terbaca? Pakai QRIS biasa';
+    try {
+      await loadScript('/vendor/qrcode.min.js');
+      const q = window.qrcode(0, 'M'); q.addData(payload); q.make();
+      box.innerHTML = q.createSvgTag({ cellSize: 8, margin: 2, scalable: true });
+      const svg = box.querySelector('svg'); svg.setAttribute('role', 'img'); svg.setAttribute('aria-label', `Kode QRIS ${rp(o.total)}`);
+      $('#amt-note').innerHTML = 'Nominal sudah terisi otomatis di QR ini. Periksa lagi jumlahnya di layar e-wallet.';
+      $('#how').innerHTML = `<li>Buka e-wallet atau m-banking, pilih <strong>Scan QR</strong>.</li>
+        <li>Arahkan ke kode di atas. Nominal <strong>${rp(o.total)}</strong> terisi sendiri.</li>
+        <li>Setelah berhasil, tekan <strong>Saya sudah bayar</strong>.</li>`;
+      const save = $('#save-qr'); save.dataset.dyn = '1'; save.removeAttribute('download'); save.href = '#';
+    } catch { useStatic = true; drawQr(); }
+  }
+
+  // Simpan QR dinamis sebagai PNG (SVG -> kanvas), untuk dibayar dari galeri ponsel yang sama.
+  function saveDynamicQr() {
+    const svg = $('#qr svg'); if (!svg) return;
+    const xml = new XMLSerializer().serializeToString(svg);
+    const img = new Image();
+    img.onload = () => {
+      const c = document.createElement('canvas'); c.width = c.height = 800;
+      const x = c.getContext('2d'); x.fillStyle = '#fff'; x.fillRect(0, 0, 800, 800); x.imageSmoothingEnabled = false; x.drawImage(img, 0, 0, 800, 800);
+      c.toBlob(b => { const a = document.createElement('a'); a.href = URL.createObjectURL(b); a.download = `qris-${shortCode(order)}.png`; a.click(); setTimeout(() => URL.revokeObjectURL(a.href), 4000); }, 'image/png');
+    };
+    img.src = 'data:image/svg+xml;charset=utf-8,' + encodeURIComponent(xml);
+  }
+
   function bindPending() {
-    const img = $('#qr img');
-    if (img) img.addEventListener('error', () => { $('#qr').textContent = 'Gambar QRIS tidak dapat dimuat. Minta bantuan kasir.'; });
+    drawQr();
+    $('#qr-toggle').addEventListener('click', () => { useStatic = !useStatic; drawQr(); });
+    $('#save-qr').addEventListener('click', e => { if (e.currentTarget.dataset.dyn) { e.preventDefault(); saveDynamicQr(); } });
 
     $('#copy-amt').addEventListener('click', async () => {
       try { await navigator.clipboard.writeText(String(order.total)); toast(`Nominal ${order.total} disalin.`); }
@@ -152,17 +202,41 @@
     tickTimer = setInterval(run, 1000);
   }
 
-  async function poll() {
+  // Confetti sekali per pesanan saat pembayaran dikonfirmasi (dimuat hanya saat dibutuhkan).
+  async function celebrate() {
+    if (reduce) return;
+    try { if (sessionStorage.getItem('ws_conf_' + id)) return; sessionStorage.setItem('ws_conf_' + id, '1'); } catch { /* abaikan */ }
     try {
-      const o = await api(`/api/orders/${encodeURIComponent(id)}`);
-      const changed = o.status !== order.status || !!o.payment.claimedAt !== !!order.payment.claimedAt;
-      order = o;
-      if (changed || order.status !== 'pending_payment') render();
-      if (changed && order.status === 'paid') toast('Pembayaran dikonfirmasi. Terima kasih!');
-    } catch { /* coba lagi pada putaran berikutnya */ }
+      await loadScript('/vendor/confetti.min.js');
+      const colors = ['#2c365a', '#eee8df', '#c4bcb0', '#e8a79b', '#7cc38f'];
+      const shot = (x, a) => window.confetti({ particleCount: 70, spread: 62, startVelocity: 48, angle: a, origin: { x, y: 0.75 }, colors, scalar: 1.05, disableForReducedMotion: true });
+      shot(0.1, 60); shot(0.9, 120);
+      setTimeout(() => window.confetti({ particleCount: 60, spread: 100, origin: { x: 0.5, y: 0.45 }, colors, disableForReducedMotion: true }), 250);
+    } catch { /* tanpa confetti */ }
+  }
+
+  function apply(o) {
+    const prev = order;
+    const changed = o.status !== prev.status || !!o.payment.claimedAt !== !!prev.payment.claimedAt;
+    order = o;
+    if (changed || order.status !== 'pending_payment') render();
+    if (changed && order.status === 'paid') { toast('Pembayaran dikonfirmasi. Terima kasih!'); celebrate(); }
+  }
+
+  // Status datang lewat SSE (seketika). Polling tetap jalan sebagai cadangan: pelan jika SSE hidup,
+  // cepat jika SSE terputus (mis. proxy hosting yang menahan koneksi panjang).
+  let live = false;
+  async function poll() {
+    try { apply(await api(`/api/orders/${encodeURIComponent(id)}`)); } catch { /* coba lagi pada putaran berikutnya */ }
     const done = ['completed', 'cancelled', 'expired'].includes(order.status);
     clearTimeout(pollTimer);
-    if (!done) pollTimer = setTimeout(poll, order.status === 'pending_payment' ? 3000 : 8000);
+    if (!done) pollTimer = setTimeout(poll, live ? 20000 : order.status === 'pending_payment' ? 3000 : 8000);
+  }
+  function stream() {
+    if (!('EventSource' in window)) return;
+    const es = new EventSource(`/api/orders/${encodeURIComponent(id)}/events`);
+    es.addEventListener('order', e => { live = true; try { apply(JSON.parse(e.data)); } catch { /* abaikan */ } if (['completed', 'cancelled', 'expired'].includes(order.status)) es.close(); });
+    es.onerror = () => { live = false; };
   }
 
   (async function init() {
@@ -176,6 +250,8 @@
     $('#brand-name').textContent = config.name;
     document.title = `Pembayaran — ${config.name}`;
     render();
+    if (order.status === 'paid') celebrate();
+    stream();
     poll();
   })();
 })();

@@ -328,3 +328,25 @@
   .skel { animation: none; }
   .dish:hover .emo { transform: none; }
 }
+
+/* ---- Pilihan menu, tombol pasang ---- */
+.install-btn { display: block; margin: 14px auto 0; padding: 10px 20px; border: 2px solid var(--edge); border-radius: var(--r-xs) 14px var(--r-xs) 14px; background: transparent; color: var(--ocean); font-weight: 700; }
+.install-btn:hover { background: var(--ocean); color: var(--cream); }
+.id-steps { margin: 0 0 18px; padding-left: 20px; display: grid; gap: 8px; }
+.odlg { max-height: calc(100dvh - 32px); overflow-y: auto; }
+.odlg h2:focus { outline: none; }
+.od-group { margin: 0 0 14px; padding: 0; border: 0; min-width: 0; }
+.od-group legend { padding: 0; margin-bottom: 6px; font-weight: 700; color: var(--ocean); }
+.od-group legend small { font-weight: 500; color: var(--ink-2); margin-left: 6px; }
+.od-opt { display: flex; align-items: center; gap: 10px; padding: 10px 12px; margin-bottom: 6px; border: 2px solid var(--line); border-radius: var(--r-xs); cursor: pointer; font-weight: 600; }
+.od-opt:has(input:checked) { border-color: var(--edge); background: var(--cream); }
+.od-opt:has(input:focus-visible) { outline: 3px solid var(--coral); outline-offset: 2px; }
+.od-opt input { accent-color: var(--ocean); width: 18px; height: 18px; flex: none; }
+.od-opt span { flex: 1; }
+.od-opt em { font-style: normal; color: var(--ink-2); font-weight: 600; font-size: .9rem; }
+.od-err { margin: 0 0 10px; color: var(--bad); font-weight: 700; }
+.od-foot { display: flex; gap: 12px; align-items: center; justify-content: space-between; margin-bottom: 10px; }
+.od-foot .btn { flex: 1; }
+.od-cancel { width: 100%; }
+.dish-opt { font-size: .78rem; color: var(--ink-2); font-weight: 600; }
+.inv-opts { display: block; color: var(--ink-2); font-size: .8rem; font-weight: 500; line-height: 1.35; }

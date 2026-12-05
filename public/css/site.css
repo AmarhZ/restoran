@@ -222,3 +222,19 @@ button, a, label, select { -webkit-tap-highlight-color: transparent; touch-actio
   .hot .btn:not(.alt) { height: 56px; border-radius: 12px; }
 }
 @media (max-width: 480px) { .panel.hot { border-radius: 0 0 32px 32px; } }
+
+/* QR dinamis: kartu putih berisi SVG, link ganti mode */
+.qr-box svg { display: block; width: 100%; height: auto; image-rendering: pixelated; }
+.qr-box { padding: 14px; }
+.qr-switch { text-align: center; margin: 4px 0 0; }
+.link-btn { background: none; border: 0; padding: 4px 0; font-weight: 600; font-size: .88rem; color: inherit; text-decoration: underline; text-underline-offset: 3px; opacity: .9; }
+
+/* ---------- Transisi antarhalaman (View Transitions, bawaan browser) ----------
+   Menu -> bayar saling memudar halus; logo tetap di tempat. Browser lama mengabaikan aturan ini. */
+@view-transition { navigation: auto; }
+.brand { view-transition-name: brand; }
+::view-transition-old(root), ::view-transition-new(root) { animation-duration: .24s; animation-timing-function: ease; }
+::view-transition-group(brand) { animation-duration: .24s; }
+@media (prefers-reduced-motion: reduce) {
+  ::view-transition-old(root), ::view-transition-new(root), ::view-transition-group(brand) { animation-duration: .01s; }
+}

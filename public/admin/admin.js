@@ -18,6 +18,7 @@
     pending_payment: { to: 'paid', label: 'Konfirmasi pembayaran' },
     expired: { to: 'paid', label: 'Konfirmasi pembayaran' }
   };
+  const PRINTABLE = ['paid', 'preparing', 'ready', 'completed'];
   const CAN_CANCEL = ['pending_payment', 'paid', 'preparing', 'ready'];
   const FILTERS = [
     { id: 'confirm', label: 'Perlu konfirmasi', test: o => o.status === 'pending_payment' && !!o.payment.claimedAt },
@@ -35,6 +36,7 @@
   let knownClaims = null; // id pesanan yang sudah pernah terlihat mengaku sudah bayar
   let fresh = new Set();
   let pollTimer;
+  let streamCtl = null, live = false;
 
   async function API(path, opts = {}) {
     const res = await fetch('/api/admin' + path, {
@@ -65,7 +67,7 @@
     $('#setup-form').hidden = authMode !== 'setup';
     $('#login-form').hidden = authMode === 'setup';
   }
-  function logout() { token = ''; sessionStorage.removeItem('ws_admin'); showLogin(); }
+  function logout() { if (streamCtl) { streamCtl.abort(); streamCtl = null; } live = false; token = ''; sessionStorage.removeItem('ws_admin'); showLogin(); }
 
   $('#login-form').addEventListener('submit', async e => {
     e.preventDefault();
@@ -205,10 +207,11 @@
           <span class="pill ${esc(o.status)}">${esc(STATUS_LABEL[o.status] || o.status)}</span>
         </div>
         ${claimed ? `<div class="notice info" style="margin:10px 0 0">Pelanggan mengaku sudah bayar pukul ${esc(new Date(o.payment.claimedAt).toLocaleTimeString('id-ID', { hour: '2-digit', minute: '2-digit' }))}. Cek mutasi atau notifikasi QRIS dulu, lalu konfirmasi.</div>` : ''}
-        <ul>${o.items.map(i => `<li><span>${i.qty}× ${esc(i.name)}${i.note ? `<small>Catatan: ${esc(i.note)}</small>` : ''}</span><span>${rp(i.price * i.qty)}</span></li>`).join('')}</ul>
+        <ul>${o.items.map(i => `<li><span>${i.qty}× ${esc(i.name)}${i.options && i.options.length ? `<small>${esc(i.options.map(x => x.name).join(', '))}</small>` : ''}${i.note ? `<small>Catatan: ${esc(i.note)}</small>` : ''}</span><span>${rp(i.price * i.qty)}</span></li>`).join('')}</ul>
         <div class="order-total"><span>Total</span><span>${rp(o.total)}</span></div>
         <div class="order-actions">
           ${next ? `<button class="btn primary small" data-adv="${esc(o.id)}" data-to="${next.to}">${next.label}</button>` : ''}
+          ${PRINTABLE.includes(o.status) ? `<button class="btn small" data-print="${esc(o.id)}">Cetak tiket dapur</button>` : ''}
           ${CAN_CANCEL.includes(o.status) ? `<button class="btn danger small" data-cancel="${esc(o.id)}">Batalkan</button>` : ''}
         </div>
       </article>`;
@@ -236,7 +239,37 @@
       renderOrders();
     } catch (e) { if (initial) toast(e.message, true); }
     clearTimeout(pollTimer);
-    pollTimer = setTimeout(loadOrders, 7000);
+    pollTimer = setTimeout(loadOrders, live ? 30000 : 7000);
+  }
+
+  // Perubahan pesanan datang seketika lewat SSE. fetch dipakai (bukan EventSource) supaya token tetap di header, bukan di URL.
+  async function startStream() {
+    if (streamCtl) streamCtl.abort();
+    const ctl = streamCtl = new AbortController();
+    let wait = 2000;
+    while (!ctl.signal.aborted && token) {
+      try {
+        const res = await fetch('/api/admin/stream', { headers: { Authorization: 'Bearer ' + token }, signal: ctl.signal });
+        if (res.status === 401) return;
+        if (!res.ok || !res.body) throw new Error('stream');
+        live = true; wait = 2000;
+        const reader = res.body.getReader(), dec = new TextDecoder();
+        let buf = '';
+        for (;;) {
+          const { done, value } = await reader.read();
+          if (done) break;
+          buf += dec.decode(value, { stream: true });
+          let i;
+          while ((i = buf.indexOf('\n\n')) >= 0) {
+            const block = buf.slice(0, i); buf = buf.slice(i + 2);
+            if (/^event: orders/m.test(block)) loadOrders(false);
+          }
+        }
+      } catch { /* putus atau dibatalkan */ }
+      live = false;
+      if (ctl.signal.aborted) return;
+      await new Promise(r => setTimeout(r, wait)); wait = Math.min(wait * 2, 20000);
+    }
   }
 
   // Tombol aksi di dalam empty state
@@ -272,56 +305,132 @@
   });
 
   // ---------- Menu ----------
+  // stockView: 'all' = pengaturan umum menu; selain itu id cabang (menu habis hanya di cabang itu)
+  let stockView = 'all';
+  function renderStockSelect() {
+    const sel = $('#stock-branch');
+    sel.hidden = branches.length < 2;
+    sel.innerHTML = '<option value="all">Ketersediaan: semua cabang</option>' + branches.map(b => `<option value="${esc(b.id)}">Ketersediaan: ${esc(b.name)}</option>`).join('');
+    if (stockView !== 'all' && !branches.some(b => b.id === stockView)) stockView = 'all';
+    sel.value = stockView;
+  }
   function renderMenu() {
+    const br = branches.find(b => b.id === stockView);
+    $('#stock-hint').textContent = br ? `Mengatur menu yang habis di ${br.name} saja. Cabang lain tidak terpengaruh.` : (branches.length > 1 ? 'Saklar ini mematikan menu di semua cabang. Pilih satu cabang di atas untuk menandai habis hanya di sana.' : '');
     const rows = [...menu].sort((a, b) => a.category.localeCompare(b.category) || a.name.localeCompare(b.name));
-    $('#menu-rows').innerHTML = rows.length ? rows.map(m => `
+    $('#menu-rows').innerHTML = rows.length ? rows.map(m => {
+      const soldIn = branches.filter(b => (b.soldOut || []).includes(m.id));
+      const on = br ? (m.available && !(br.soldOut || []).includes(m.id)) : m.available;
+      const tags = (m.options && m.options.length ? `<span class="tag">${m.options.length} grup pilihan</span>` : '') +
+        (!br && soldIn.length ? `<span class="tag bad">Habis di ${soldIn.length} cabang</span>` : '') +
+        (br && !m.available ? '<span class="tag bad">Nonaktif di semua cabang</span>' : '');
+      return `
       <tr>
         <td class="em" aria-hidden="true">${m.photo ? `<img class="mthumb" src="${esc(m.photo)}" alt="" loading="lazy">` : esc(m.emoji || '🍽️')}</td>
-        <td><strong>${esc(m.name)}</strong><span class="sub">${esc(m.desc || '')}</span></td>
+        <td><strong>${esc(m.name)}</strong><span class="sub">${tags}${esc(m.desc || '')}</span></td>
         <td>${esc(CAT_LABEL[m.category] || m.category)}</td>
         <td class="r">${rp(m.price)}</td>
-        <td><label class="switch"><input type="checkbox" data-avail="${esc(m.id)}" ${m.available ? 'checked' : ''} aria-label="Tersedia: ${esc(m.name)}"><i></i></label></td>
+        <td><label class="switch"><input type="checkbox" data-avail="${esc(m.id)}" ${on ? 'checked' : ''} ${br && !m.available ? 'disabled' : ''} aria-label="Tersedia: ${esc(m.name)}"><i></i></label></td>
         <td><div class="acts"><button class="btn small" data-edit="${esc(m.id)}">Ubah</button><button class="btn small danger" data-del="${esc(m.id)}">Hapus</button></div></td>
-      </tr>`).join('') : `<tr><td colspan="6"><div class="empty">${ART}<strong>Menu masih kosong</strong><p>Pelanggan belum bisa memesan apa pun.</p><div class="empty-act"><button class="btn primary" type="button" data-go="add">Tambah menu pertama</button></div></div></td></tr>`;
+      </tr>`;
+    }).join('') : `<tr><td colspan="6"><div class="empty">${ART}<strong>Menu masih kosong</strong><p>Pelanggan belum bisa memesan apa pun.</p><div class="empty-act"><button class="btn primary" type="button" data-go="add">Tambah menu pertama</button></div></div></td></tr>`;
   }
+  $('#stock-branch').addEventListener('change', e => { stockView = e.target.value; renderMenu(); });
   async function loadMenu() { menu = await API('/menu'); renderMenu(); }
 
   const dlg = $('#menu-dialog');
   let editingId = null;
   let photoId = '', photoUrl = '';
 
-  // Kecilkan foto di browser (maks. 900 px, WebP atau JPEG) supaya ringan disimpan dan dimuat pelanggan.
-  async function shrink(file, max = 900) {
-    const url = URL.createObjectURL(file);
-    try {
-      const img = await new Promise((ok, no) => { const i = new Image(); i.onload = () => ok(i); i.onerror = () => no(new Error('Gambar tidak bisa dibaca.')); i.src = url; });
-      const k = Math.min(1, max / Math.max(img.naturalWidth, img.naturalHeight));
-      const c = document.createElement('canvas');
-      c.width = Math.max(1, Math.round(img.naturalWidth * k)); c.height = Math.max(1, Math.round(img.naturalHeight * k));
-      c.getContext('2d').drawImage(img, 0, 0, c.width, c.height);
-      let out = c.toDataURL('image/webp', 0.82);
-      if (!out.startsWith('data:image/webp')) out = c.toDataURL('image/jpeg', 0.85);
-      return out;
-    } finally { URL.revokeObjectURL(url); }
+  // ---- Editor posisi foto: seret untuk menggeser, zoom, lalu dipotong persegi sesuai bingkai ----
+  const OUT = 800; // sisi hasil potong (px)
+  const crop = { img: null, w: 0, h: 0, z: 1, ox: 0, oy: 0, F: 260, url: null };
+  const frame = () => $('#crop-frame');
+  const baseScale = () => Math.max(crop.F / crop.w, crop.F / crop.h);
+  function paintCrop() {
+    const k = baseScale() * crop.z, im = $('#crop-img');
+    crop.ox = Math.min(0, Math.max(crop.F - crop.w * k, crop.ox));
+    crop.oy = Math.min(0, Math.max(crop.F - crop.h * k, crop.oy));
+    im.style.width = crop.w * k + 'px'; im.style.height = crop.h * k + 'px';
+    im.style.transform = `translate(${crop.ox}px, ${crop.oy}px)`;
+    $('#crop-zoom').value = crop.z;
   }
+  function setZoom(z, cx = crop.F / 2, cy = crop.F / 2) {
+    z = Math.min(3, Math.max(1, z));
+    const before = baseScale() * crop.z, after = baseScale() * z;
+    // pertahankan titik di bawah kursor/tengah bingkai
+    crop.ox = cx - ((cx - crop.ox) / before) * after;
+    crop.oy = cy - ((cy - crop.oy) / before) * after;
+    crop.z = z; paintCrop();
+  }
+  function openCrop(src, isObjectUrl) {
+    const im = new Image();
+    im.onload = () => {
+      if (crop.url) URL.revokeObjectURL(crop.url);
+      crop.url = isObjectUrl ? src : null;
+      crop.img = im; crop.w = im.naturalWidth; crop.h = im.naturalHeight; crop.z = 1;
+      crop.F = frame().clientWidth || 260;
+      const k = baseScale();
+      crop.ox = (crop.F - crop.w * k) / 2; crop.oy = (crop.F - crop.h * k) / 2;
+      $('#crop-img').src = src;
+      $('#crop').hidden = false; $('.photo-row').hidden = true;
+      paintCrop(); frame().focus();
+    };
+    im.onerror = () => toast('Gambar tidak bisa dibaca.', true);
+    im.src = src;
+  }
+  function closeCrop() {
+    $('#crop').hidden = true; $('.photo-row').hidden = false;
+    if (crop.url) { URL.revokeObjectURL(crop.url); crop.url = null; }
+    crop.img = null;
+  }
+  (function bindCrop() {
+    const f = frame();
+    let drag = null;
+    f.addEventListener('pointerdown', e => { drag = { x: e.clientX, y: e.clientY, ox: crop.ox, oy: crop.oy }; f.setPointerCapture(e.pointerId); f.classList.add('drag'); });
+    f.addEventListener('pointermove', e => { if (!drag) return; crop.ox = drag.ox + (e.clientX - drag.x); crop.oy = drag.oy + (e.clientY - drag.y); paintCrop(); });
+    const end = () => { drag = null; f.classList.remove('drag'); };
+    f.addEventListener('pointerup', end); f.addEventListener('pointercancel', end);
+    f.addEventListener('wheel', e => { e.preventDefault(); const r = f.getBoundingClientRect(); setZoom(crop.z * (e.deltaY < 0 ? 1.08 : 1 / 1.08), e.clientX - r.left, e.clientY - r.top); }, { passive: false });
+    f.addEventListener('keydown', e => {
+      const step = e.shiftKey ? 20 : 6;
+      const map = { ArrowLeft: [step, 0], ArrowRight: [-step, 0], ArrowUp: [0, step], ArrowDown: [0, -step] };
+      if (map[e.key]) { e.preventDefault(); crop.ox += map[e.key][0]; crop.oy += map[e.key][1]; paintCrop(); }
+      else if (e.key === '+' || e.key === '=') { e.preventDefault(); setZoom(crop.z * 1.1); }
+      else if (e.key === '-') { e.preventDefault(); setZoom(crop.z / 1.1); }
+    });
+    $('#crop-zoom').addEventListener('input', e => setZoom(Number(e.target.value)));
+    $('#crop-cancel').addEventListener('click', closeCrop);
+    $('#crop-apply').addEventListener('click', async () => {
+      if (!crop.img) return;
+      const k = baseScale() * crop.z, c = document.createElement('canvas');
+      c.width = c.height = OUT;
+      c.getContext('2d').drawImage(crop.img, -crop.ox / k, -crop.oy / k, crop.F / k, crop.F / k, 0, 0, OUT, OUT);
+      let data = c.toDataURL('image/webp', 0.84);
+      if (!data.startsWith('data:image/webp')) data = c.toDataURL('image/jpeg', 0.86);
+      const btn = $('#crop-apply'); btn.disabled = true; btn.textContent = 'Mengunggah…';
+      try {
+        const r = await API('/media', { method: 'POST', body: { image: data } });
+        photoId = r.id; photoUrl = r.url; closeCrop(); renderPhoto();
+      } catch (ex) { toast(ex.message, true); }
+      btn.disabled = false; btn.textContent = 'Pakai foto ini';
+    });
+  })();
   function renderPhoto() {
     $('#m-photo-prev').innerHTML = photoUrl ? `<img src="${esc(photoUrl)}" alt="">` : `<span>${esc($('#m-emoji').value || '🍽️')}</span>`;
     $('#m-photo-del').hidden = !photoId;
+    $('#m-photo-adjust').hidden = !photoId;
     $('#m-photo-btn').textContent = photoId ? 'Ganti foto' : 'Pilih foto';
   }
   $('#m-emoji').addEventListener('input', () => { if (!photoUrl) renderPhoto(); });
-  $('#m-photo').addEventListener('change', async e => {
+  $('#m-photo').addEventListener('change', e => {
     const file = e.target.files[0]; e.target.value = '';
     if (!file) return;
     if (!/^image\/(png|jpeg|webp)$/.test(file.type)) return toast('File harus PNG, JPG, atau WebP.', true);
     if (file.size > 15 * 1024 * 1024) return toast('Ukuran foto terlalu besar (maks. 15 MB).', true);
-    const hint = $('#m-photo-hint'); const old = hint.textContent; hint.textContent = 'Mengunggah…';
-    try {
-      const r = await API('/media', { method: 'POST', body: { image: await shrink(file) } });
-      photoId = r.id; photoUrl = r.url; renderPhoto();
-    } catch (ex) { toast(ex.message, true); }
-    hint.textContent = old;
+    openCrop(URL.createObjectURL(file), true);
   });
+  $('#m-photo-adjust').addEventListener('click', () => { if (photoUrl) openCrop(photoUrl, false); });
   $('#m-photo-del').addEventListener('click', () => { photoId = ''; photoUrl = ''; renderPhoto(); });
   function openMenuDialog(m) {
     editingId = m ? m.id : null;
@@ -331,9 +440,12 @@
     $('#m-cat').value = m ? m.category : 'makanan';
     $('#m-price').value = m ? m.price : '';
     $('#m-emoji').value = m ? m.emoji || '' : '';
+    closeCrop();
     photoId = m ? m.image || '' : '';
     photoUrl = m ? m.photo || '' : '';
     renderPhoto();
+    opts = m ? JSON.parse(JSON.stringify(m.options || [])) : [];
+    renderOpts();
     $('#m-avail').checked = m ? !!m.available : true;
     $('#menu-err').hidden = true;
     dlg.showModal();
@@ -346,7 +458,8 @@
     const body = {
       name: $('#m-name').value, desc: $('#m-desc').value, category: $('#m-cat').value,
       price: Number($('#m-price').value), emoji: $('#m-emoji').value, image: photoId,
-      available: $('#m-avail').checked
+      available: $('#m-avail').checked,
+      options: opts.filter(g => g.name.trim() || g.choices.some(c => c.name.trim())).map(g => ({ ...g, choices: g.choices.filter(c => c.name.trim() || c.price) }))
     };
     try {
       if (editingId) await API('/menu/' + encodeURIComponent(editingId), { method: 'PUT', body });
@@ -367,8 +480,67 @@
   $('#menu-rows').addEventListener('change', async e => {
     const t = e.target.closest('[data-avail]');
     if (!t) return;
-    try { await API('/menu/' + encodeURIComponent(t.dataset.avail), { method: 'PUT', body: { available: t.checked } }); toast(t.checked ? 'Menu tersedia.' : 'Menu ditandai habis.'); }
-    catch (ex) { t.checked = !t.checked; toast(ex.message, true); }
+    const id = t.dataset.avail;
+    try {
+      if (stockView === 'all') {
+        await API('/menu/' + encodeURIComponent(id), { method: 'PUT', body: { available: t.checked } });
+        const m = menu.find(x => x.id === id); if (m) m.available = t.checked;
+        toast(t.checked ? 'Menu tersedia.' : 'Menu ditandai habis di semua cabang.');
+      } else {
+        const r = await API('/branches/' + encodeURIComponent(stockView) + '/stock', { method: 'PUT', body: { menu: id, available: t.checked } });
+        const b = branches.find(x => x.id === stockView); if (b) b.soldOut = r.soldOut;
+        toast(t.checked ? `Tersedia lagi di ${b.name}.` : `Ditandai habis di ${b.name}.`);
+      }
+    } catch (ex) { t.checked = !t.checked; toast(ex.message, true); }
+  });
+
+  // ---------- Opsi menu ----------
+  let opts = []; // [{ id, name, type, required, choices: [{ id, name, price }] }]
+  const PRESETS = {
+    pedas: { name: 'Level pedas', type: 'single', required: true, choices: [['Tidak pedas', 0], ['Sedang', 0], ['Pedas', 0], ['Extra pedas', 2000]] },
+    ukuran: { name: 'Ukuran', type: 'single', required: true, choices: [['Reguler', 0], ['Large', 5000]] },
+    tambahan: { name: 'Tambahan', type: 'multi', required: false, choices: [['Telur', 5000], ['Keju', 4000]] }
+  };
+  function renderOpts() {
+    $('#m-opts').innerHTML = opts.map((g, gi) => `
+      <div class="og" data-g="${gi}">
+        <div class="og-head">
+          <input type="text" maxlength="40" value="${esc(g.name)}" placeholder="Nama grup, mis. Level pedas" data-f="gname" aria-label="Nama grup pilihan">
+          <select data-f="gtype" aria-label="Jenis pilihan"><option value="single"${g.type === 'single' ? ' selected' : ''}>Pilih satu</option><option value="multi"${g.type === 'multi' ? ' selected' : ''}>Boleh banyak</option></select>
+          <label class="og-req"><input type="checkbox" data-f="greq"${g.required ? ' checked' : ''}> Wajib</label>
+        </div>
+        ${g.choices.map((c, ci) => `
+        <div class="oc" data-c="${ci}">
+          <input type="text" maxlength="40" value="${esc(c.name)}" placeholder="Nama pilihan" data-f="cname" aria-label="Nama pilihan">
+          <input type="number" min="0" max="1000000" step="500" value="${esc(c.price)}" placeholder="+Rp" data-f="cprice" aria-label="Harga tambahan (Rp)">
+          <button class="btn small danger" type="button" data-f="cdel" aria-label="Hapus pilihan">×</button>
+        </div>`).join('')}
+        <div class="acts" style="justify-content:space-between">
+          <button class="btn small" type="button" data-f="cadd">Tambah pilihan</button>
+          <button class="btn small danger" type="button" data-f="gdel">Hapus grup</button>
+        </div>
+      </div>`).join('');
+  }
+  const addGroup = (g) => { if (opts.length >= 6) return toast('Maksimal 6 grup pilihan.', true); opts.push(g || { id: '', name: '', type: 'single', required: false, choices: [{ id: '', name: '', price: 0 }] }); renderOpts(); };
+  $('#opt-add-group').addEventListener('click', () => addGroup());
+  $('#m-opts').parentElement.addEventListener('click', e => {
+    const pr = e.target.closest('[data-preset]');
+    if (pr) { const p = PRESETS[pr.dataset.preset]; addGroup({ id: '', name: p.name, type: p.type, required: p.required, choices: p.choices.map(([name, price]) => ({ id: '', name, price })) }); return; }
+    const f = e.target.closest('[data-f]'); if (!f) return;
+    const gi = Number(e.target.closest('.og')?.dataset.g), g = opts[gi];
+    if (!g) return;
+    if (f.dataset.f === 'gdel') { opts.splice(gi, 1); renderOpts(); }
+    else if (f.dataset.f === 'cadd') { if (g.choices.length >= 12) return toast('Maksimal 12 pilihan per grup.', true); g.choices.push({ id: '', name: '', price: 0 }); renderOpts(); }
+    else if (f.dataset.f === 'cdel') { g.choices.splice(Number(e.target.closest('.oc').dataset.c), 1); if (!g.choices.length) opts.splice(gi, 1); renderOpts(); }
+  });
+  // Nilai disalin ke state saat diketik, tanpa render ulang supaya fokus tidak hilang
+  $('#m-opts').addEventListener('input', e => {
+    const f = e.target.dataset.f, og = e.target.closest('.og'); if (!f || !og) return;
+    const g = opts[Number(og.dataset.g)]; if (!g) return;
+    if (f === 'gname') g.name = e.target.value;
+    else if (f === 'gtype') g.type = e.target.value;
+    else if (f === 'greq') g.required = e.target.checked;
+    else { const c = g.choices[Number(e.target.closest('.oc').dataset.c)]; if (!c) return; if (f === 'cname') c.name = e.target.value; else if (f === 'cprice') c.price = Number(e.target.value) || 0; }
   });
 
   // ---------- Cabang ----------
@@ -383,11 +555,11 @@
           <p class="muted">${esc(b.address || 'Alamat belum diisi')}${b.hours ? ` · ${esc(b.hours)}` : ''}</p>
           <p class="hint">Tautan pelanggan (cetak jadi QR di meja): <a href="${esc(branchLink(b.code))}" target="_blank" rel="noopener">${esc(branchLink(b.code))}</a> · ${b.orders} pesanan</p>
         </div>
-        <div class="acts"><button class="btn small" data-bedit="${esc(b.id)}">Ubah</button><button class="btn small danger" data-bdel="${esc(b.id)}">Hapus</button></div>
+        <div class="acts"><button class="btn small" data-bqr="${esc(b.id)}">Cetak QR meja</button><button class="btn small" data-bedit="${esc(b.id)}">Ubah</button><button class="btn small danger" data-bdel="${esc(b.id)}">Hapus</button></div>
       </article>`).join('');
     renderBranchFilter();
   }
-  async function loadBranches() { branches = await API('/branches'); renderBranches(); }
+  async function loadBranches() { branches = await API('/branches'); renderBranches(); renderStockSelect(); renderMenu(); renderReportBranches(); }
   function openBranchDialog(b) {
     editingBranch = b ? b.id : null;
     $('#branch-dialog-title').textContent = b ? 'Ubah cabang' : 'Tambah cabang';
@@ -411,6 +583,13 @@
     } catch (ex) { const er = $('#branch-err'); er.textContent = ex.message; er.hidden = false; }
   });
   $('#branch-list').addEventListener('click', async e => {
+    const qr = e.target.closest('[data-bqr]');
+    if (qr) {
+      const b = branches.find(x => x.id === qr.dataset.bqr);
+      const n = Number(prompt(`Jumlah meja di ${b.name}? (1 – 200)`, '20'));
+      if (b && Number.isInteger(n) && n >= 1 && n <= 200) window.open(`/admin/qr.html?cabang=${encodeURIComponent(b.code)}&nama=${encodeURIComponent(b.name)}&n=${n}`, '_blank');
+      return;
+    }
     const ed = e.target.closest('[data-bedit]'), del = e.target.closest('[data-bdel]');
     if (ed) openBranchDialog(branches.find(b => b.id === ed.dataset.bedit));
     if (del) {
@@ -444,7 +623,7 @@
           open: $('#s-open').checked,
           name: $('#s-name-in').value, tagline: $('#s-tagline').value,
           taxPercent: Number($('#s-tax').value),
-          qrisMerchant: $('#s-merchant').value
+          qrisMerchant: $('#s-merchant').value, qrisDynamic: $('#s-dynamic').checked
         }
       });
       fillSettings();
@@ -464,7 +643,37 @@
     $('#qris-note').textContent = has && settings.qrisIsDefault ? `Memakai QRIS bawaan${settings.qrisDefaultMerchant ? ' (' + settings.qrisDefaultMerchant + ')' : ''}. Unggah gambar baru untuk menggantinya.` : '';
     $('#qris-btn-text').textContent = has ? 'Ganti gambar QRIS' : 'Unggah gambar QRIS';
     $('#qris-warn').hidden = has;
+    $('#s-dynamic').checked = !!(settings && settings.qrisDynamic);
+    $('#s-dynamic').disabled = !(settings && settings.qrisHasPayload);
+    $('#qris-dyn-note').textContent = !has ? '' : settings.qrisHasPayload
+      ? (settings.qrisDynamic ? 'Aktif. Setiap pesanan menampilkan QR dengan nominalnya, jadi pelanggan tidak perlu mengetik jumlah.' : 'Dimatikan. Pelanggan memakai gambar QRIS biasa dan mengetik nominal sendiri.')
+      : 'Belum aktif: teks QRIS belum terbaca dari gambar. Tempel teksnya di bawah, atau unggah ulang gambar QRIS yang lebih jelas.';
   }
+  // Baca teks QRIS dari gambar (jsQR dimuat hanya saat ini). Hasil dicek server; kosong jika tidak terbaca.
+  let jsqrP;
+  async function decodeQris(dataUrl) {
+    try {
+      jsqrP = jsqrP || new Promise((ok, no) => { const sc = document.createElement('script'); sc.src = '/admin/vendor/jsqr.min.js'; sc.onload = ok; sc.onerror = no; document.head.appendChild(sc); });
+      await jsqrP;
+      const img = await new Promise((ok, no) => { const i = new Image(); i.onload = () => ok(i); i.onerror = no; i.src = dataUrl; });
+      for (const max of [1600, 2400, 1000]) {
+        const k = Math.min(max / Math.max(img.naturalWidth, img.naturalHeight), max > 2000 ? 3 : 1);
+        const c = document.createElement('canvas'); c.width = Math.round(img.naturalWidth * k); c.height = Math.round(img.naturalHeight * k);
+        const x = c.getContext('2d', { willReadFrequently: true }); x.fillStyle = '#fff'; x.fillRect(0, 0, c.width, c.height); x.drawImage(img, 0, 0, c.width, c.height);
+        const d = x.getImageData(0, 0, c.width, c.height);
+        const r = window.jsQR(d.data, d.width, d.height, { inversionAttempts: 'attemptBoth' });
+        if (r && /^000201/.test(r.data)) return r.data;
+      }
+    } catch { /* tidak terbaca */ }
+    return '';
+  }
+  $('#s-payload-save').addEventListener('click', async () => {
+    try {
+      const r = await API('/qris-payload', { method: 'PUT', body: { payload: $('#s-payload').value } });
+      settings = await API('/settings'); $('#s-payload').value = ''; renderQris();
+      toast(r.dynamic ? 'Teks QRIS disimpan. Nominal otomatis aktif.' : 'Teks QRIS dikosongkan.');
+    } catch (ex) { toast(ex.message, true); }
+  });
   $('#qris-file').addEventListener('change', async e => {
     const file = e.target.files[0]; e.target.value = '';
     if (!file) return;
@@ -472,9 +681,11 @@
     if (file.size > 2 * 1024 * 1024) return toast('Ukuran gambar maksimal 2 MB.', true);
     try {
       const dataUrl = await new Promise((res, rej) => { const r = new FileReader(); r.onload = () => res(r.result); r.onerror = () => rej(new Error('Gagal membaca file.')); r.readAsDataURL(file); });
-      const r = await API('/qris', { method: 'PUT', body: { image: dataUrl } });
-      settings.qrisImage = r.qrisImage; settings.qrisVersion = r.qrisVersion; settings.qrisReady = true; settings.qrisIsDefault = false;
-      renderQris(); toast('Gambar QRIS disimpan.');
+      const payload = await decodeQris(dataUrl);
+      const r = await API('/qris', { method: 'PUT', body: { image: dataUrl, payload } });
+      settings = await API('/settings'); settings.qrisImage = r.qrisImage;
+      renderQris();
+      toast(r.dynamic ? 'QRIS disimpan. Nominal otomatis aktif.' : 'Gambar QRIS disimpan, tetapi teksnya tidak terbaca. Tempel teks QRIS agar nominal otomatis.');
     } catch (ex) { toast(ex.message, true); }
   });
   $('#qris-del').addEventListener('click', async () => {
@@ -484,6 +695,83 @@
   });
   $('#go-settings').addEventListener('click', () => setTab('settings'));
 
+  // ---------- Tiket dapur ----------
+  // Dicetak lewat iframe tersembunyi: lebar kertas struk 80 mm, huruf besar supaya terbaca di dapur.
+  function printTicket(o) {
+    const t = new Date(o.createdAt).toLocaleString('id-ID', { day: '2-digit', month: 'short', hour: '2-digit', minute: '2-digit' });
+    const html = `<!doctype html><html lang="id"><head><meta charset="utf-8"><title>Tiket ${esc(o.id.slice(-6))}</title><style>
+      @page { size: 80mm auto; margin: 3mm; }
+      * { box-sizing: border-box; }
+      body { margin: 0; width: 72mm; font: 700 14px/1.35 'Courier New', ui-monospace, monospace; color: #000; }
+      h1 { margin: 0; font-size: 20px; text-align: center; }
+      .c { text-align: center; } .big { font-size: 34px; line-height: 1.05; margin: 4px 0; }
+      hr { border: 0; border-top: 2px dashed #000; margin: 8px 0; }
+      .it { margin: 0 0 8px; } .it b { font-size: 18px; } .op { padding-left: 22px; font-weight: 600; } .nt { margin: 2px 0 0 22px; padding: 2px 6px; border: 2px solid #000; font-weight: 700; }
+      .m { font-weight: 600; font-size: 12px; }
+    </style></head><body>
+      <h1>${esc(o.branch ? o.branch.name : 'Dapur')}</h1>
+      <div class="c big">${esc(o.id.slice(-6))}</div>
+      <div class="c">${o.customer.table ? `<span class="big">MEJA ${esc(o.customer.table)}</span>` : '<span class="m">Tanpa nomor meja</span>'}</div>
+      <div class="c m">${esc(o.customer.name)} · ${esc(t)}</div>
+      <hr>
+      ${o.items.map(i => `<div class="it"><b>${i.qty}× ${esc(i.name)}</b>${(i.options || []).map(x => `<div class="op">- ${esc(x.name)}</div>`).join('')}${i.note ? `<div class="nt">${esc(i.note)}</div>` : ''}</div>`).join('')}
+      <hr>
+      <div class="c m">${o.items.reduce((a, i) => a + i.qty, 0)} porsi · dicetak ${esc(new Date().toLocaleTimeString('id-ID', { hour: '2-digit', minute: '2-digit' }))}</div>
+    </body></html>`;
+    const fr = document.createElement('iframe');
+    fr.setAttribute('aria-hidden', 'true');
+    Object.assign(fr.style, { position: 'fixed', right: '0', bottom: '0', width: '0', height: '0', border: '0' });
+    fr.srcdoc = html;
+    fr.onload = () => {
+      try { fr.contentWindow.focus(); fr.contentWindow.print(); } catch { toast('Browser tidak bisa mencetak dari sini.', true); }
+      setTimeout(() => fr.remove(), 60000);
+    };
+    document.body.appendChild(fr);
+  }
+  $('#orders-list').addEventListener('click', e => {
+    const b = e.target.closest('[data-print]'); if (!b) return;
+    const o = orders.find(x => x.id === b.dataset.print);
+    if (o) printTicket(o);
+  });
+
+  // ---------- Laporan ----------
+  const dstr = d => { const z = new Date(d.getTime() - d.getTimezoneOffset() * 60000); return z.toISOString().slice(0, 10); };
+  const tzOff = () => -new Date().getTimezoneOffset();
+  function renderReportBranches() {
+    const sel = $('#r-branch'); const cur = sel.value || 'all';
+    sel.innerHTML = '<option value="all">Semua cabang</option>' + branches.map(b => `<option value="${esc(b.code)}">${esc(b.name)}</option>`).join('');
+    sel.value = [...sel.options].some(o => o.value === cur) ? cur : 'all';
+  }
+  function setRange(days) { const t = new Date(); $('#r-to').value = dstr(t); t.setDate(t.getDate() - days); $('#r-from').value = dstr(t); }
+  const rq = () => `from=${$('#r-from').value}&to=${$('#r-to').value}&cabang=${encodeURIComponent($('#r-branch').value)}&tz=${tzOff()}`;
+  async function loadReport() {
+    if (!$('#r-from').value) setRange(6);
+    try {
+      const r = await API('/report?' + rq());
+      const t = r.totals;
+      $('#r-stats').innerHTML = `<div class="stat"><b>${rp(t.revenue)}</b><span>Pendapatan</span></div><div class="stat"><b>${t.orders}</b><span>Pesanan dibayar</span></div><div class="stat"><b>${rp(t.avg)}</b><span>Rata-rata per pesanan</span></div><div class="stat"><b>${t.cancelled}</b><span>Batal / kedaluwarsa</span></div>`;
+      const max = Math.max(1, ...r.byDay.map(d => d.revenue));
+      $('#r-days').innerHTML = r.byDay.length > 62 ? '<p class="muted">Rentang terlalu panjang untuk grafik harian. Pakai ekspor CSV.</p>' : r.byDay.map(d => `<div class="bar${d.revenue ? '' : ' zero'}" title="${esc(d.date)}: ${rp(d.revenue)} (${d.orders} pesanan)"><i style="height:${Math.max(2, Math.round(d.revenue / max * 100))}%"></i><span>${esc(d.date.slice(8))}</span></div>`).join('');
+      $('#r-branches').innerHTML = r.byBranch.length ? `<table class="rtbl"><thead><tr><th>Cabang</th><th class="r">Pesanan</th><th class="r">Pendapatan</th></tr></thead><tbody>${r.byBranch.map(b => `<tr><td>${esc(b.name)}</td><td class="r">${b.orders}</td><td class="r">${rp(b.revenue)}</td></tr>`).join('')}</tbody></table>` : '<p class="muted">Belum ada penjualan di rentang ini.</p>';
+      $('#r-top').innerHTML = r.top.length ? `<table class="rtbl"><thead><tr><th>Menu</th><th class="r">Terjual</th><th class="r">Nilai</th></tr></thead><tbody>${r.top.map(x => `<tr><td>${esc(x.name)}</td><td class="r">${x.qty}</td><td class="r">${rp(x.revenue)}</td></tr>`).join('')}</tbody></table>` : '<p class="muted">Belum ada penjualan di rentang ini.</p>';
+    } catch (ex) { toast(ex.message, true); }
+  }
+  $('#report-form').addEventListener('change', loadReport);
+  $('#report-form').addEventListener('submit', e => e.preventDefault());
+  $('#r-presets').addEventListener('click', e => { const b = e.target.closest('[data-days]'); if (b) { setRange(Number(b.dataset.days)); loadReport(); } });
+  $$('.side-nav button').forEach(b => b.addEventListener('click', () => { if (b.dataset.tab === 'report') loadReport(); }));
+  $('#tab-report').addEventListener('click', async e => {
+    const b = e.target.closest('[data-csv]'); if (!b) return;
+    try {
+      const res = await fetch('/api/admin/report.csv?jenis=' + b.dataset.csv + '&' + rq(), { headers: { Authorization: 'Bearer ' + token } });
+      if (!res.ok) throw new Error((await res.json().catch(() => ({}))).error || 'Gagal mengunduh laporan.');
+      const name = /filename="([^"]+)"/.exec(res.headers.get('Content-Disposition') || '')?.[1] || 'penjualan.csv';
+      const url = URL.createObjectURL(await res.blob());
+      const a = document.createElement('a'); a.href = url; a.download = name; document.body.appendChild(a); a.click(); a.remove();
+      setTimeout(() => URL.revokeObjectURL(url), 5000);
+    } catch (ex) { toast(ex.message, true); }
+  });
+
   // ---------- Mulai ----------
   async function start() {
     $('#login-view').hidden = true; $('#app-view').hidden = false;
@@ -492,6 +780,7 @@
       settings = await API('/settings');
       fillSettings();
       await Promise.all([loadMenu(), loadBranches(), loadOrders(true)]);
+    startStream();
     } catch (e) { /* 401 sudah ditangani logout() */ }
   }
 

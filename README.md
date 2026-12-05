@@ -21,11 +21,12 @@ npm start
 2. Di **Admin > Cabang**, ubah cabang bawaan atau tambah cabang baru (nama, kode, alamat, jam buka).
 3. Ubah nama restoran dan pajak di **Pengaturan**. Lalu sesuaikan menu di **Admin > Menu**, termasuk unggah foto tiap menu.
 
-## Alur pembayaran (QRIS statis)
+## Alur pembayaran (QRIS dinamis, konfirmasi manual)
 
 1. Pelanggan memilih cabang (atau membuka QR/tautan cabang) dan menu, lalu pesanan dibuat dengan status **Menunggu bayar**.
-2. Halaman bayar menampilkan gambar QRIS restoran dan nominal. Pelanggan memindai QRIS,
-   mengetik nominal yang tepat (ada tombol **Salin nominal**), lalu menekan **Saya sudah bayar**.
+2. Halaman bayar membuat QRIS **dengan nominal sudah terisi** dari QRIS statis milik toko. Pelanggan cukup
+   memindai, lalu menekan **Saya sudah bayar**. Jika e-wallet menolak QR yang diubah, pelanggan bisa menekan
+   **Pakai QRIS biasa** (gambar statis, nominal diketik sendiri, ada tombol **Salin nominal**).
 3. Di admin, pesanan muncul di tab **Perlu konfirmasi** dengan bunyi notifikasi.
    Kasir mengecek mutasi / notifikasi dari bank atau e-wallet, lalu menekan **Konfirmasi pembayaran**.
 4. Pesanan berubah menjadi **Sudah dibayar**, halaman pelanggan ikut berubah, dan dapur memprosesnya:
@@ -34,8 +35,10 @@ npm start
 Catatan:
 - **Sistem tidak bisa memeriksa uang masuk sendiri.** Konfirmasi dilakukan manusia, jadi selalu cocokkan
   nominal dan waktunya dengan mutasi sebelum menekan konfirmasi.
-- Pelanggan harus mengetik nominal sendiri pada QRIS statis. Jika salah nominal, kasir bisa membatalkan
-  pesanan dan mengembalikan uang secara manual.
+- Admin mengunggah gambar QRIS di tab Pengaturan; teksnya dibaca di browser dan divalidasi (CRC) di server.
+  Tombol **QRIS dinamis** di Pengaturan mematikan fitur ini bila acquirer toko tidak menerimanya.
+  Beberapa acquirer/e-wallet bisa menolak QRIS statis yang dimodifikasi: uji dulu dengan transaksi kecil.
+- Jika memakai QRIS statis dan nominal salah, kasir bisa membatalkan pesanan dan mengembalikan uang manual.
 - Pesanan yang belum ditandai "Saya sudah bayar" kedaluwarsa otomatis setelah 30 menit. Pesanan yang
   sudah ditandai menunggu kasir dan tidak kedaluwarsa. Pesanan kedaluwarsa masih bisa dikonfirmasi
   jika uangnya ternyata masuk.
@@ -53,6 +56,51 @@ Lokasi GPS tidak lagi dipakai. Pengunjung dikenali lewat **cabang toko**:
 
 Catatan: kode cabang bukan rahasia. Siapa pun yang tahu tautannya bisa memesan atas nama cabang itu.
 Jika perlu bukti bahwa pemesan benar-benar di tempat, gunakan konfirmasi pelayan atau kode meja.
+
+## QR per meja
+
+Di admin, tab Cabang, tombol **Cetak QR meja** membuka lembar siap cetak (`/admin/qr.html`). Setiap QR berisi
+`/?cabang=<kode>&meja=<nomor>`: pelanggan yang memindainya langsung masuk ke cabang dan nomor meja yang benar.
+
+## Status langsung
+
+Status pesanan dikirim lewat Server-Sent Events: halaman pelanggan dan dasbor admin berubah seketika tanpa
+refresh. Bila koneksi putus, halaman beralih ke polling berkala. Saat pembayaran dikonfirmasi, pelanggan
+melihat konfeti (sekali per pesanan). Perpindahan halaman memakai View Transitions bila didukung browser,
+dan tombol tambah menampilkan efek terbang ke keranjang (mati bila "kurangi gerakan" aktif).
+
+Library pihak ketiga (qrcode-generator, canvas-confetti, jsQR; MIT) ada di `public/vendor/`, tanpa CDN,
+dan dimuat hanya saat dibutuhkan.
+
+## Pilihan per menu
+
+Di admin, Menu > Ubah, bagian **Pilihan menu**: tambah grup seperti Level pedas, Ukuran, atau Tambahan
+(pilih satu / boleh banyak, wajib atau tidak, dengan harga tambahan per pilihan). Tersedia tombol cepat
+untuk tiga contoh itu. Harga akhir dihitung ulang di server dari data menu, dan pilihan tercatat di pesanan,
+tiket dapur, dan laporan. Baris dengan menu sama tetapi pilihan berbeda tetap terpisah di keranjang.
+
+## Menu habis per cabang
+
+Di tab Menu, pilih cabang pada menu "Ketersediaan" lalu matikan saklar menu yang habis di cabang itu saja.
+Cabang lain tidak terpengaruh. Saklar pada tampilan "semua cabang" mematikan menu di semua cabang.
+Pelanggan melihat tanda Habis sesuai cabangnya, dan server menolak pesanan menu yang habis.
+
+## Laporan, CSV, dan tiket dapur
+
+- Tab **Laporan**: pendapatan, jumlah pesanan, rata-rata, grafik harian, perbandingan cabang, dan menu terlaris
+  untuk rentang tanggal dan cabang yang dipilih. Penjualan dihitung sejak kasir mengonfirmasi pembayaran.
+- **Ekspor CSV**: satu baris per pesanan, atau satu baris per menu. Berkas memakai UTF-8 dengan BOM
+  (langsung terbaca di Excel), dan teks yang diawali `=`, `+`, `-`, `@` dinetralkan agar tidak dijalankan sebagai rumus.
+- **Cetak tiket dapur**: tombol pada pesanan yang sudah dibayar. Tiket berlebar 80 mm dengan nomor meja,
+  item, pilihan, dan catatan berhuruf besar. Pilih printer struk di dialog cetak browser.
+
+## Pasang di layar utama (PWA)
+
+Situs punya manifest, ikon, dan service worker. Di Android/Chrome tombol **Pasang di layar utama** muncul di
+bagian bawah halaman; di iPhone/iPad tombol yang sama menampilkan petunjuk Tambah ke Layar Utama.
+Yang disimpan hanya tampilan (halaman, CSS, JS, foto menu). Data pesanan dan halaman admin tidak pernah di-cache,
+dan saat offline pelanggan melihat halaman "Koneksi terputus". Pemasangan butuh HTTPS (kecuali localhost).
+Versi cache otomatis berganti setiap file di `public/` berubah.
 
 ## Foto menu
 
