@@ -49,6 +49,7 @@
       </nav>
       <div class="side-foot">
         <a href="/" target="_blank" rel="noopener">Lihat website</a>
+        <a href="/admin/dapur.html" target="_blank" rel="noopener">Layar dapur</a>
         <button id="logout" type="button">Keluar</button>
       </div>
     </aside>
@@ -180,6 +181,31 @@
             </div>
           </div>
         </form>
+
+        <div class="settings" style="margin-top:16px">
+          <div class="panel" id="kds-panel">
+            <h2>Layar dapur</h2>
+            <p class="muted">Papan pesanan untuk tablet di dapur. Tablet masuk dengan PIN dan hanya bisa memajukan status pesanan (disiapkan, siap, diantar). Tidak bisa membatalkan, mengubah menu, atau melihat laporan.</p>
+            <form id="kds-form" class="grid2" style="align-items:end">
+              <label class="field"><span>PIN dapur (4 – 8 angka)</span><input id="kds-pin" inputmode="numeric" pattern="[0-9]*" maxlength="8" autocomplete="off" placeholder="mis. 482915"></label>
+              <div class="row-btns"><button class="btn primary" type="submit">Simpan PIN</button><button class="btn danger" type="button" id="kds-off" hidden>Matikan</button></div>
+            </form>
+            <p class="hint" id="kds-state"></p>
+            <p><a class="btn" href="/admin/dapur.html" target="_blank" rel="noopener">Buka layar dapur</a></p>
+          </div>
+
+          <div class="panel" id="backup-panel" style="margin-top:16px">
+            <h2>Cadangan data</h2>
+            <p class="muted" id="bk-info">Memuat…</p>
+            <div id="bk-warn" class="notice bad" hidden role="alert"></div>
+            <div class="row-btns" style="margin:12px 0">
+              <button class="btn primary" type="button" id="bk-download">Unduh cadangan</button>
+              <label class="btn file-btn"><input type="file" id="bk-file" accept="application/json,.json" class="sr-only"><span>Pulihkan dari berkas…</span></label>
+            </div>
+            <div id="bk-msg" class="notice" hidden role="status"></div>
+            <div id="bk-list"></div>
+          </div>
+        </div>
       </section>
     </main>
   </div>

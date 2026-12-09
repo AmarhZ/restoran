@@ -1,11 +1,12 @@
 {
   "name": "warung-senja",
   "version": "1.0.0",
-  "description": "Website pemesanan restoran: landing page, menu, pembayaran Midtrans/QRIS, geofence radius, dan panel admin.",
+  "description": "Website pemesanan restoran: menu dengan opsi, banyak cabang, QRIS dinamis, panel admin, laporan, dan layar dapur.",
   "main": "server.js",
   "scripts": {
     "start": "node server.js",
-    "dev": "node --watch server.js"
+    "dev": "node --watch server.js",
+    "test": "node test/run.js"
   },
   "engines": {
     "node": ">=18"

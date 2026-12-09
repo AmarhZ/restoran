@@ -16,6 +16,7 @@ try {
 const express = require('express');
 const db = require('./lib/db');
 const auth = require('./lib/admin');
+const backup = require('./lib/backup');
 
 const PORT = Number(process.env.PORT) || 3000;
 
@@ -192,10 +193,28 @@ function verifyToken(token) {
     return p.exp > Date.now() && p.v === auth.version() ? p : null;
   } catch { return null; }
 }
+const bearer = req => { const h = req.get('authorization') || ''; return verifyToken(h.startsWith('Bearer ') ? h.slice(7) : ''); };
+// Token admin penuh tidak punya field "s"; token layar dapur (s: 'kitchen') hanya berlaku untuk /api/kitchen.
 function adminAuth(req, res, next) {
-  const h = req.get('authorization') || '';
-  const p = verifyToken(h.startsWith('Bearer ') ? h.slice(7) : '');
-  if (!p) return res.status(401).json({ error: 'Sesi berakhir. Masuk lagi.' });
+  const p = bearer(req);
+  if (!p || p.s) return res.status(401).json({ error: 'Sesi berakhir. Masuk lagi.' });
+  next();
+}
+// PIN dapur disimpan sebagai hash scrypt; token dapur otomatis tidak berlaku bila PIN diganti.
+const pinKey = () => String(db.settings.kitchenPinHash || '').slice(0, 16);
+function pinHash(pin) {
+  const salt = crypto.randomBytes(16);
+  return salt.toString('hex') + ':' + crypto.scryptSync(pin, salt, 32).toString('hex');
+}
+function pinOk(pin) {
+  const [salt, hash] = String(db.settings.kitchenPinHash || '').split(':');
+  if (!salt || !hash) return false;
+  const got = crypto.scryptSync(String(pin), Buffer.from(salt, 'hex'), 32);
+  return crypto.timingSafeEqual(got, Buffer.from(hash, 'hex'));
+}
+function kitchenAuth(req, res, next) {
+  const p = bearer(req);
+  if (!p || (p.s && !(p.s === 'kitchen' && p.k && p.k === pinKey()))) return res.status(401).json({ error: 'Sesi dapur berakhir. Masukkan PIN lagi.' });
   next();
 }
 
@@ -262,6 +281,23 @@ app.put('/api/admin/qris', adminAuth, express.json({ limit: '3mb' }), (req, res)
 });
 
 // Unggah foto menu. Browser admin mengecilkan gambar dulu (maks. ±900 px), server tetap membatasi ukuran.
+// Pulihkan dari berkas cadangan (unggahan) atau dari salinan otomatis di server ({ fromBackup: nama }).
+app.post('/api/admin/restore', adminAuth, express.json({ limit: '60mb' }), (req, res) => {
+  let snap = req.body;
+  if (snap && typeof snap.fromBackup === 'string') {
+    snap = backup.read(snap.fromBackup);
+    if (!snap) return res.status(404).json({ error: 'Salinan cadangan tidak ditemukan atau rusak.' });
+  }
+  const err = db.checkSnapshot(snap);
+  if (err) return res.status(400).json({ error: err });
+  let safety = null;
+  if (backup.persistent) { try { safety = backup.write(`pra-pulihkan-${backup.full(new Date())}.json.gz`); backup.tick(); } catch { /* lanjut tanpa salinan pengaman */ } }
+  const e2 = db.importAll(snap);
+  if (e2) return res.status(400).json({ error: e2 });
+  bus.emit('orders');
+  res.json({ ok: true, safety, orders: db.orders.length, menu: db.menu.length, branches: db.branches.length });
+});
+
 app.post('/api/admin/media', adminAuth, express.json({ limit: '2mb' }), (req, res) => {
   const data = req.body && typeof req.body.image === 'string' ? req.body.image : '';
   const comma = data.indexOf(',');
@@ -329,7 +365,7 @@ app.get('/api/media/:id', (req, res) => {
   res.send(Buffer.from(m.data, 'base64'));
 });
 
-app.post('/api/orders', limiter(10, 60000), (req, res) => {
+app.post('/api/orders', limiter(Number(process.env.ORDER_RATE_PER_MIN) || 10, 60000), (req, res) => {
   const s = db.settings;
   if (!s.open) return res.status(403).json({ error: 'Restoran sedang tutup. Pemesanan belum bisa dilakukan.' });
   if (!qrisSource()) return res.status(503).json({ error: 'Pembayaran QRIS belum diatur oleh restoran. Silakan hubungi kasir.' });
@@ -469,7 +505,7 @@ admin.post('/password', limiter(8, 10 * 60000), (req, res) => {
 });
 
 // Aliran untuk admin: tanda "ada perubahan pesanan"; browser lalu memuat ulang daftar.
-admin.get('/stream', (req, res) => {
+function orderStream(req, res) {
   if (streams >= MAX_STREAMS) return res.status(503).json({ error: 'Terlalu banyak koneksi.' });
   const close = openStream(req, res);
   let timer = null;
@@ -477,7 +513,8 @@ admin.get('/stream', (req, res) => {
   bus.on('orders', on);
   res.write('event: ready\ndata: 1\n\n');
   req.on('close', () => close(() => { clearTimeout(timer); bus.off('orders', on); }));
-});
+}
+admin.get('/stream', orderStream);
 
 admin.get('/orders', (req, res) => {
   db.orders.filter(o => o.status === 'pending_payment').forEach(expireIfNeeded);
@@ -647,8 +684,8 @@ admin.delete('/qris', (req, res) => {
 
 admin.get('/settings', (req, res) => {
   const q = qrisSource();
-  const { qrisPayload, ...pub } = db.settings;
-  res.json({ ...pub, qrisReady: !!q, qrisIsDefault: !!q && !q.uploaded, qrisDefaultMerchant: DEFAULT_MERCHANT, qrisHasPayload: !!(q && q.payload), qrisDynamic: db.settings.qrisDynamic !== false });
+  const { qrisPayload, kitchenPinHash, ...pub } = db.settings;
+  res.json({ ...pub, kitchenPinSet: !!kitchenPinHash, qrisReady: !!q, qrisIsDefault: !!q && !q.uploaded, qrisDefaultMerchant: DEFAULT_MERCHANT, qrisHasPayload: !!(q && q.payload), qrisDynamic: db.settings.qrisDynamic !== false });
 });
 admin.put('/settings', (req, res) => {
   const b = req.body || {};
@@ -668,8 +705,37 @@ admin.put('/settings', (req, res) => {
   if (b.qrisDynamic !== undefined) next.qrisDynamic = !!b.qrisDynamic;
   Object.assign(db.settings, next);
   db.save();
-  const { qrisPayload, ...pub } = db.settings;
-  res.json(pub);
+  const { qrisPayload, kitchenPinHash, ...pub } = db.settings;
+  res.json({ ...pub, kitchenPinSet: !!kitchenPinHash });
+});
+
+// ---- Penyimpanan & cadangan ----
+admin.get('/storage', (req, res) => {
+  const bk = backup.list();
+  res.json({
+    engine: db.engine, persistent, auto: backup.persistent && process.env.AUTO_BACKUP !== '0',
+    counts: { orders: db.orders.length, menu: db.menu.length, branches: db.branches.length, images: Object.keys(db.media).length },
+    backups: bk
+  });
+});
+admin.get('/backup', (req, res) => {
+  const body = JSON.stringify(db.exportAll());
+  res.set({ 'Content-Type': 'application/json; charset=utf-8', 'Content-Disposition': `attachment; filename="warung-senja-cadangan-${backup.day(new Date())}.json"`, 'Cache-Control': 'no-store' });
+  res.send(body);
+});
+admin.get('/backups/:name', (req, res) => {
+  const f = backup.filePath(req.params.name);
+  if (!f || !fs.existsSync(f)) return res.status(404).json({ error: 'Salinan tidak ditemukan.' });
+  res.set({ 'Cache-Control': 'no-store' });
+  res.download(f, req.params.name);
+});
+admin.put('/kitchen-pin', (req, res) => {
+  const pin = String((req.body && req.body.pin) ?? '').trim();
+  if (pin === '') { delete db.settings.kitchenPinHash; db.save(); return res.json({ ok: true, kitchenPinSet: false }); }
+  if (!/^\d{4,8}$/.test(pin)) return res.status(400).json({ error: 'PIN dapur harus 4 – 8 angka.' });
+  db.settings.kitchenPinHash = pinHash(pin);
+  db.save();
+  res.json({ ok: true, kitchenPinSet: true });
 });
 
 // ---- Laporan penjualan ----
@@ -755,6 +821,44 @@ admin.get('/report.csv', (req, res) => {
 
 app.use('/api/admin', admin);
 
+// ---------- Layar dapur ----------
+// Tablet dapur masuk dengan PIN dan hanya mendapat izin sempit: melihat pesanan yang sudah dibayar
+// dan memajukan statusnya (disiapkan, siap, diantar). Tidak bisa membatalkan, mengubah menu, atau melihat laporan.
+const KITCHEN_ACTIVE = ['paid', 'preparing', 'ready'];
+const KITCHEN_NEXT = { paid: 'preparing', preparing: 'ready', ready: 'completed' };
+app.post('/api/kitchen/login', limiter(8, 10 * 60000), (req, res) => {
+  if (!db.settings.kitchenPinHash) return res.status(409).json({ error: 'PIN dapur belum diatur. Atur di Admin > Pengaturan > Layar dapur.' });
+  if (!pinOk((req.body && req.body.pin) || '')) return res.status(401).json({ error: 'PIN salah.' });
+  res.json({ token: sign({ u: 'dapur', s: 'kitchen', k: pinKey(), v: auth.version(), exp: Date.now() + 30 * 24 * 3600 * 1000 }) });
+});
+const kitchen = express.Router();
+kitchen.use(kitchenAuth);
+const kitchenOrder = o => ({
+  id: o.id, code: o.id.slice(-6), status: o.status, createdAt: o.createdAt, paidAt: (o.payment && o.payment.paidAt) || o.createdAt,
+  table: o.customer.table || '', name: o.customer.name || '',
+  branch: o.branch ? { code: o.branch.code, name: o.branch.name } : null,
+  items: o.items.map(i => ({ qty: i.qty, name: i.name, options: (i.options || []).map(x => x.name), note: i.note || '' }))
+});
+kitchen.get('/info', (req, res) => res.json({ name: db.settings.name, branches: db.branches.map(b => ({ code: b.code, name: b.name })) }));
+kitchen.get('/orders', (req, res) => {
+  const b = req.query.cabang && req.query.cabang !== 'all' ? findBranch(req.query.cabang) : null;
+  const list = db.orders.filter(o => KITCHEN_ACTIVE.includes(o.status) && (!b || (o.branch && o.branch.id === b.id)))
+    .map(kitchenOrder).sort((x, y) => Date.parse(x.paidAt) - Date.parse(y.paidAt));
+  res.json(list);
+});
+kitchen.patch('/orders/:id', (req, res) => {
+  const order = db.orders.find(o => o.id === req.params.id);
+  if (!order) return res.status(404).json({ error: 'Pesanan tidak ditemukan.' });
+  const next = req.body && req.body.status;
+  if (KITCHEN_NEXT[order.status] !== next) return res.status(400).json({ error: 'Status ini sudah berubah. Layar akan diperbarui.' });
+  order.status = next;
+  db.save();
+  emitOrder(order);
+  res.json({ ok: true, status: next });
+});
+kitchen.get('/stream', orderStream);
+app.use('/api/kitchen', kitchen);
+
 // Service worker: versi cache mengikuti perubahan file di public/, jadi pembaruan situs ikut menyegarkan cache.
 const SW_VERSION = (() => {
   let latest = 0;
@@ -795,6 +899,7 @@ app.use((err, req, res, next) => {
   res.status(err.status || 500).json({ error: err.status ? err.message : 'Terjadi kesalahan di server.' });
 });
 
+backup.start();
 app.listen(PORT, () => {
   console.log(`\n  ${db.settings.name} berjalan di http://localhost:${PORT}`);
   console.log(`  Admin:      http://localhost:${PORT}/admin/`);

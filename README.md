@@ -102,10 +102,42 @@ Yang disimpan hanya tampilan (halaman, CSS, JS, foto menu). Data pesanan dan hal
 dan saat offline pelanggan melihat halaman "Koneksi terputus". Pemasangan butuh HTTPS (kecuali localhost).
 Versi cache otomatis berganti setiap file di `public/` berubah.
 
+## Penyimpanan dan cadangan
+
+- Data (pengaturan, menu, cabang, pesanan, foto) disimpan di **SQLite** (`data/senja.sqlite`) memakai modul
+  bawaan Node (`node:sqlite`, Node 22.5 atau lebih baru), jadi tidak ada dependensi tambahan. Di Node lama
+  otomatis dipakai file JSON seperti sebelumnya. Paksa dengan `DB_ENGINE=json` atau `DB_ENGINE=sqlite`.
+- **Pindahan otomatis:** bila ada `db.json` dari versi lama, isinya dipindahkan ke SQLite saat server pertama
+  menyala. File lama diganti namanya menjadi `db.json.migrated` (tidak dihapus).
+- **Cadangan otomatis:** sekali sehari (dan diperbarui bila data berubah) disimpan di `data/backups/`,
+  14 salinan terakhir. Matikan dengan `AUTO_BACKUP=0`.
+- **Admin > Pengaturan > Cadangan data:** unduh cadangan lengkap (satu berkas JSON, termasuk foto), pulihkan dari
+  berkas atau dari salinan otomatis. Sebelum memulihkan, salinan data saat itu disimpan otomatis
+  (`pra-pulihkan-*`). Berkas dicek dulu, dan data tidak disentuh bila berkas tidak valid.
+  Kata sandi admin tidak ikut cadangan.
+- Di hosting dengan disk sementara, data bisa hilang saat deploy ulang dan salinan otomatis tidak berguna.
+  Admin menampilkan peringatan di panel itu. Unduh cadangan secara berkala, atau pakai volume persisten (`DATA_DIR`).
+
+## Layar dapur
+
+Buka `/admin/dapur.html` di tablet dapur. Atur **PIN dapur** (4 – 8 angka) di Admin > Pengaturan > Layar dapur.
+Papan menampilkan pesanan yang sudah dibayar dalam tiga jalur (Baru masuk, Disiapkan, Siap diantar), lengkap dengan nomor
+meja, pilihan, catatan, dan umur pesanan (kuning setelah 10 menit, merah setelah 20). Pesanan baru muncul otomatis dengan
+bunyi (ketuk layar sekali agar bunyi aktif), layar tidak mati selama papan terbuka, dan ada filter cabang.
+Token PIN hanya berlaku untuk papan dapur: tidak bisa membatalkan pesanan, mengubah menu, atau membuka laporan dan
+pengaturan. Mengganti PIN membuat semua tablet harus masuk lagi. Admin yang sedang masuk juga bisa membuka papan ini.
+
+## Tes otomatis
+
+`npm test` menjalankan 29 tes (Node bawaan, tanpa dependensi): QRIS dinamis, harga dan validasi opsi menu, stok per cabang,
+alur status, laporan dan CSV, SSE, penyimpanan (SQLite dan JSON, pindahan db.json, restart), cadangan dan pemulihan,
+serta batas izin layar dapur. Tiap tes memakai server dan folder data sementara. Batas pesanan per menit bisa diatur
+lewat `ORDER_RATE_PER_MIN` (bawaan 10 per IP).
+
 ## Foto menu
 
 Di **Admin > Menu > Tambah/Ubah menu**, pilih foto. Browser mengecilkannya (maks. 900 px), lalu server
-menyimpannya di database (`data/media.json`) dan menyajikannya lewat `/api/media/<id>`.
+menyimpannya di database (tabel `media` di database) dan menyajikannya lewat `/api/media/<id>`.
 Foto yang tidak dipakai lagi dihapus otomatis. Karena ikut folder `data/`, foto butuh penyimpanan permanen
 yang sama dengan pesanan (lihat bagian hosting).
 
@@ -113,8 +145,11 @@ yang sama dengan pesanan (lihat bagian hosting).
 
 ```
 server.js            API, cabang, foto menu, QRIS statis, auth admin
-lib/db.js            penyimpanan JSON (data/db.json), mudah diganti ke database SQL
-data/                db.json, media.json (foto menu), dan gambar QRIS (dibuat otomatis, jangan dibagikan)
+lib/db.js            data di memori + penyimpanan lewat lib/store.js (SQLite, atau JSON di Node lama)
+lib/store.js         mesin penyimpanan: data/senja.sqlite, atau db.json + media.json
+lib/backup.js        cadangan otomatis harian ke data/backups/
+test/                tes otomatis (npm test)
+data/                senja.sqlite, backups/, dan gambar QRIS (dibuat otomatis, jangan dibagikan)
 public/index.html    landing page + menu + panel pesanan (layout dashboard)
 public/css/          site.css (dasar & halaman bayar), shell.css (layout dashboard)
 public/bayar.html    halaman pembayaran QRIS + status pesanan

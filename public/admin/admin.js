@@ -772,6 +772,72 @@
     } catch (ex) { toast(ex.message, true); }
   });
 
+  // ---------- Layar dapur & cadangan ----------
+  const fmtDate = iso => new Date(iso).toLocaleString('id-ID', { day: '2-digit', month: 'short', year: 'numeric', hour: '2-digit', minute: '2-digit' });
+  const fmtSize = n => n > 1048576 ? (n / 1048576).toFixed(1) + ' MB' : Math.max(1, Math.round(n / 1024)) + ' KB';
+  function renderKds() {
+    const on = !!(settings && settings.kitchenPinSet);
+    $('#kds-state').textContent = on ? 'PIN dapur aktif. Mengganti PIN membuat semua tablet dapur harus masuk lagi.' : 'PIN dapur belum diatur, jadi layar dapur belum bisa dipakai tablet.';
+    $('#kds-off').hidden = !on;
+  }
+  $('#kds-form').addEventListener('submit', async e => {
+    e.preventDefault();
+    try {
+      await API('/kitchen-pin', { method: 'PUT', body: { pin: $('#kds-pin').value } });
+      settings = await API('/settings'); $('#kds-pin').value = ''; renderKds(); toast('PIN dapur disimpan.');
+    } catch (ex) { toast(ex.message, true); }
+  });
+  $('#kds-off').addEventListener('click', async () => {
+    if (!confirm('Matikan layar dapur? Semua tablet dapur akan keluar.')) return;
+    try { await API('/kitchen-pin', { method: 'PUT', body: { pin: '' } }); settings = await API('/settings'); renderKds(); toast('Layar dapur dimatikan.'); }
+    catch (ex) { toast(ex.message, true); }
+  });
+
+  function bkMsg(text, bad) { const m = $('#bk-msg'); m.textContent = text; m.className = 'notice' + (bad ? ' bad' : ' info'); m.hidden = !text; }
+  async function download(path, fallbackName) {
+    const res = await fetch('/api/admin' + path, { headers: { Authorization: 'Bearer ' + token } });
+    if (!res.ok) throw new Error((await res.json().catch(() => ({}))).error || 'Gagal mengunduh.');
+    const name = /filename="?([^";]+)"?/.exec(res.headers.get('Content-Disposition') || '')?.[1] || fallbackName;
+    const url = URL.createObjectURL(await res.blob());
+    const a = document.createElement('a'); a.href = url; a.download = name; document.body.appendChild(a); a.click(); a.remove();
+    setTimeout(() => URL.revokeObjectURL(url), 5000);
+  }
+  async function loadStorage() {
+    try {
+      const st = await API('/storage');
+      const c = st.counts;
+      $('#bk-info').textContent = `Penyimpanan: ${st.engine === 'sqlite' ? 'SQLite' : 'file JSON'} · ${c.orders} pesanan, ${c.menu} menu, ${c.branches} cabang, ${c.images} foto. ` + (st.auto ? 'Salinan otomatis dibuat setiap hari (14 terakhir disimpan).' : '');
+      const w = $('#bk-warn');
+      w.hidden = st.persistent;
+      w.textContent = st.persistent ? '' : 'Penyimpanan server ini tidak permanen: data bisa hilang saat server restart atau deploy ulang, dan salinan otomatis tidak dibuat. Unduh cadangan secara berkala, atau pindah ke hosting dengan disk/volume persisten.';
+      $('#bk-list').innerHTML = st.backups.length ? `<table class="rtbl"><thead><tr><th>Salinan otomatis</th><th>Ukuran</th><th class="r"></th></tr></thead><tbody>${st.backups.map(b => `<tr><td>${esc(fmtDate(b.at))}${b.safety ? ' <small class="muted">(sebelum pemulihan)</small>' : ''}</td><td>${fmtSize(b.size)}</td><td class="r"><button class="btn small" data-bk-dl="${esc(b.name)}">Unduh</button> <button class="btn small danger" data-bk-restore="${esc(b.name)}">Pulihkan</button></td></tr>`).join('')}</tbody></table>` : '';
+    } catch (ex) { $('#bk-info').textContent = ex.message; }
+  }
+  $('#bk-download').addEventListener('click', async () => { try { await download('/backup', 'warung-senja-cadangan.json'); toast('Cadangan diunduh. Simpan di tempat aman.'); } catch (ex) { toast(ex.message, true); } });
+  async function restore(body, label) {
+    if (!confirm(`Pulihkan data dari ${label}?\n\nSemua menu, cabang, pengaturan, dan pesanan saat ini akan DIGANTI dengan isi cadangan. Akun admin tidak berubah. Pastikan kamu sudah mengunduh cadangan terbaru.`)) return;
+    try {
+      const r = await API('/restore', { method: 'POST', body });
+      bkMsg(`Data dipulihkan: ${r.orders} pesanan, ${r.menu} menu, ${r.branches} cabang.${r.safety ? ' Salinan data sebelumnya disimpan otomatis.' : ''}`);
+      settings = await API('/settings'); fillSettings(); renderKds();
+      await Promise.all([loadMenu(), loadBranches(), loadOrders(true)]); loadStorage();
+    } catch (ex) { bkMsg(ex.message, true); }
+  }
+  $('#bk-file').addEventListener('change', async e => {
+    const f = e.target.files[0]; e.target.value = '';
+    if (!f) return;
+    if (f.size > 55 * 1024 * 1024) return bkMsg('Berkas terlalu besar (maks. 55 MB).', true);
+    let data;
+    try { data = JSON.parse(await f.text()); } catch { return bkMsg('Berkas ini bukan JSON yang valid.', true); }
+    restore(data, `berkas "${f.name}"`);
+  });
+  $('#bk-list').addEventListener('click', async e => {
+    const dl = e.target.closest('[data-bk-dl]'), rs = e.target.closest('[data-bk-restore]');
+    if (dl) { try { await download('/backups/' + encodeURIComponent(dl.dataset.bkDl), dl.dataset.bkDl); } catch (ex) { toast(ex.message, true); } }
+    if (rs) restore({ fromBackup: rs.dataset.bkRestore }, 'salinan otomatis ini');
+  });
+  $$('.side-nav button').forEach(b => b.addEventListener('click', () => { if (b.dataset.tab === 'settings') { renderKds(); loadStorage(); } }));
+
   // ---------- Mulai ----------
   async function start() {
     $('#login-view').hidden = true; $('#app-view').hidden = false;

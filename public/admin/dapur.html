@@ -1,0 +1,48 @@
+<!doctype html>
+<html lang="id">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Layar dapur — Warung Senja</title>
+  <meta name="robots" content="noindex, nofollow">
+  <meta name="theme-color" content="#1b2342">
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link href="https://fonts.googleapis.com/css2?family=Cormorant+Garamond:ital,wght@0,600;0,700;1,600;1,700&family=DM+Sans:wght@500;600;700;800&display=swap" rel="stylesheet">
+  <link rel="stylesheet" href="/admin/dapur.css">
+</head>
+<body>
+  <!-- Masuk dengan PIN -->
+  <main id="pin-view" class="pin" hidden>
+    <form id="pin-form" autocomplete="off">
+      <h1>Layar dapur</h1>
+      <p>Masukkan PIN dapur untuk melihat pesanan yang masuk.</p>
+      <label for="pin-in" class="sr-only">PIN dapur</label>
+      <input id="pin-in" type="password" inputmode="numeric" pattern="[0-9]*" maxlength="8" placeholder="PIN" autocomplete="off" required>
+      <p id="pin-err" class="err" role="alert" hidden></p>
+      <button class="btn" type="submit">Masuk</button>
+      <a class="alt" href="/admin/">Masuk sebagai admin</a>
+    </form>
+  </main>
+
+  <!-- Papan pesanan -->
+  <div id="board-view" hidden>
+    <header class="bar">
+      <h1 id="b-name">Dapur</h1>
+      <label class="sel" id="b-branch-wrap" hidden><span class="sr-only">Cabang</span><select id="b-branch" aria-label="Cabang"></select></label>
+      <div class="bar-end">
+        <span id="b-live" class="live" role="status">Menyambung…</span>
+        <label class="snd"><input type="checkbox" id="b-sound" checked> Bunyi</label>
+        <button class="ghost" id="b-full" type="button">Layar penuh</button>
+        <button class="ghost" id="b-out" type="button">Keluar</button>
+      </div>
+    </header>
+    <nav class="tabs" id="lane-tabs" aria-label="Tahap pesanan"></nav>
+    <main class="lanes" id="lanes"></main>
+    <p class="hint" id="b-hint" hidden>Ketuk layar sekali agar bunyi pesanan baru aktif.</p>
+  </div>
+
+  <div id="toast" class="toast" role="status" aria-live="polite" hidden></div>
+  <script src="/admin/dapur.js"></script>
+</body>
+</html>
