@@ -127,11 +127,28 @@ bunyi (ketuk layar sekali agar bunyi aktif), layar tidak mati selama papan terbu
 Token PIN hanya berlaku untuk papan dapur: tidak bisa membatalkan pesanan, mengubah menu, atau membuka laporan dan
 pengaturan. Mengganti PIN membuat semua tablet harus masuk lagi. Admin yang sedang masuk juga bisa membuka papan ini.
 
+## Notifikasi pesanan siap (Web Push)
+
+Di halaman status pesanan ada tombol **Kabari saya saat pesanan siap**. Bila diizinkan, ponsel pelanggan menerima
+notifikasi saat pembayaran diterima, pesanan siap diantar (nomor meja ikut disebut), atau pesanan dibatalkan, termasuk
+ketika browser sudah ditutup. Bila halaman pesanan sedang terbuka dan terlihat, notifikasi dilewati karena halamannya
+sudah berubah sendiri.
+
+- **Tanpa dependensi.** Server mengirim "ping" kosong yang ditandatangani VAPID (ES256, `crypto` bawaan Node);
+  service worker lalu mengambil teksnya dari `/api/push/inbox`. Tidak ada payload terenkripsi.
+- **Kunci VAPID** dibuat sekali di `data/vapid.json` (tidak masuk cadangan). Di hosting dengan disk sementara, kunci
+  baru dibuat tiap restart dan langganan lama gugur. Agar tetap, isi `VAPID_PUBLIC_KEY` dan `VAPID_PRIVATE_KEY`
+  (base64url) di environment. Isi `VAPID_SUBJECT` dengan `mailto:emailmu@domain.com` (Apple mewajibkan kontak yang valid).
+- **Aman:** hanya endpoint layanan push resmi (Google, Mozilla, Apple, Microsoft) yang diterima, jadi server tidak bisa
+  dipancing membuka alamat lain. Langganan hanya melekat pada satu pesanan dan dihapus setelah pesanan selesai.
+- **Syarat:** HTTPS (atau localhost). Di iPhone/iPad, push hanya jalan bila situs sudah dipasang di layar utama (iOS 16.4+);
+  halaman menampilkan petunjuknya. Browser tanpa dukungan push tidak melihat tombolnya.
+
 ## Tes otomatis
 
-`npm test` menjalankan 29 tes (Node bawaan, tanpa dependensi): QRIS dinamis, harga dan validasi opsi menu, stok per cabang,
+`npm test` menjalankan 39 tes (Node bawaan, tanpa dependensi): QRIS dinamis, harga dan validasi opsi menu, stok per cabang,
 alur status, laporan dan CSV, SSE, penyimpanan (SQLite dan JSON, pindahan db.json, restart), cadangan dan pemulihan,
-serta batas izin layar dapur. Tiap tes memakai server dan folder data sementara. Batas pesanan per menit bisa diatur
+batas izin layar dapur, dan notifikasi push (tanda tangan VAPID, penolakan endpoint asing, penghapusan langganan). Tiap tes memakai server dan folder data sementara. Batas pesanan per menit bisa diatur
 lewat `ORDER_RATE_PER_MIN` (bawaan 10 per IP).
 
 ## Foto menu

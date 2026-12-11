@@ -129,7 +129,6 @@
 .sec { margin-top: 56px; }
 .sec h2 { font-family: var(--display); font-weight: 500; font-size: 2.6rem; line-height: 1.05; color: var(--ocean); margin: 0 0 10px; }
 .sec .sub { margin: 0 0 20px; color: var(--ink-2); max-width: 32ch; }
-.sec-how { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 2fr); gap: 12px 48px; padding-top: 28px; border-top: 1px solid var(--beige); }
 .steps { list-style: none; margin: 0; padding: 0; }
 .step { display: grid; grid-template-columns: 64px 1fr; column-gap: 16px; padding: 0 0 22px; }
 .step + .step { border-top: 1px dashed var(--beige); padding-top: 22px; }
@@ -269,7 +268,6 @@
 
   .sec { margin-top: 40px; }
   .sec h2 { font-size: 2.1rem; }
-  .sec-how { grid-template-columns: 1fr; }
   .sec-info { padding: 28px 22px; }
   .info-grid { grid-template-columns: 1fr; gap: 22px; }
 
@@ -350,3 +348,16 @@
 .od-cancel { width: 100%; }
 .dish-opt { font-size: .78rem; color: var(--ink-2); font-weight: 600; }
 .inv-opts { display: block; color: var(--ink-2); font-size: .8rem; font-weight: 500; line-height: 1.35; }
+
+/* Penanda foto belum diunggah: huruf awal nama menu, bukan emoji */
+.emo.ph { font-family: var(--serif, 'Cormorant Garamond', Georgia, serif); font-weight: 600; font-size: 2rem; line-height: 1; color: var(--ocean, #1f4e5f); opacity: .75; }
+.dish:hover .emo.ph { transform: none; }
+
+/* Target sentuh minimal 44px (R-03) */
+.cat, .top-nav a, .loc-chip, .branch-chip, .filter-btn, .filter-btn select { min-height: 44px; }
+.btn-soft, .btn-main { min-height: 44px; height: auto; }
+.dish .stepper button, .stepper button { min-width: 44px; min-height: 44px; }
+.cat { padding-block: 12px; }
+.btn-soft { min-width: 44px; }
+.tabs2 button, .icon-btn, .search input, input[type="search"] { min-height: 44px; }
+.icon-btn { min-width: 44px; }

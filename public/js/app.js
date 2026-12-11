@@ -102,7 +102,7 @@
   const branchOpen = b => !!(config.open && b && b.open);
 
   function renderConfig() {
-    document.title = `${config.name} — Pesan dari meja`;
+    document.title = `${config.name} | Pesan dari meja`;
     $('#brand-name').textContent = config.name;
     $('#foot-name').textContent = `${config.name} © ${new Date().getFullYear()}`;
     if (config.tagline) $('#banner-tagline').textContent = config.tagline;
@@ -123,7 +123,7 @@
     $('#branch-chip-txt').textContent = b ? b.name : 'Pilih cabang';
     $('#branch-chip').dataset.state = !b ? 'idle' : branchOpen(b) ? 'ok' : 'bad';
     $('#bc-name').textContent = b ? b.name : 'Belum memilih cabang';
-    $('#bc-address').textContent = b ? (b.address || '—') : 'Pilih cabang supaya pesananmu sampai ke tempat yang tepat.';
+    $('#bc-address').textContent = b ? (b.address || 'Alamat belum diisi') : 'Pilih cabang supaya pesananmu sampai ke tempat yang tepat.';
     $('#bc-hours').textContent = b ? (b.hours || '') : '';
     const pill = $('#bc-open');
     pill.hidden = !b; pill.textContent = branchOpen(b) ? 'Buka' : 'Tutup'; pill.dataset.open = branchOpen(b) ? '1' : '0';
@@ -131,10 +131,10 @@
     $('#branch-pick').hidden = !!b || !many;
     $('#banner-open').textContent = !b ? 'Pilih cabang' : branchOpen(b) ? 'Buka' : 'Tutup';
     $('#banner-open').dataset.open = branchOpen(b) ? '1' : '0';
-    $('#banner-hours').textContent = (b && b.hours) || config.hours || '—';
-    $('#info-address').textContent = (b && b.address) || config.address || '—';
-    $('#info-hours').textContent = (b && b.hours) || config.hours || '—';
-    $('#info-branch').textContent = b ? b.name : '—';
+    $('#banner-hours').textContent = (b && b.hours) || config.hours || 'Belum diisi';
+    $('#info-address').textContent = (b && b.address) || config.address || 'Belum diisi';
+    $('#info-hours').textContent = (b && b.hours) || config.hours || 'Belum diisi';
+    $('#info-branch').textContent = b ? b.name : 'Belum dipilih';
     const q = encodeURIComponent((b && b.address) || config.address || config.name);
     $('#map-link').href = `https://www.google.com/maps/search/?api=1&query=${q}`;
     $('#closed').hidden = !b || branchOpen(b);
@@ -202,7 +202,7 @@
   const ART = '<svg class="art" viewBox="0 0 104 80" aria-hidden="true"><ellipse class="fill" cx="52" cy="70" rx="40" ry="5"/><path d="M20 44h64a32 28 0 0 1-64 0z"/><path d="M36 74h32"/><path class="soft" d="M40 34c-4-5 4-8 0-13M52 34c-4-5 4-8 0-13M64 34c-4-5 4-8 0-13"/></svg>';
 
   const heart = on => `<svg viewBox="0 0 24 24" width="16" height="16" aria-hidden="true" fill="${on ? 'currentColor' : 'none'}" stroke="currentColor" stroke-width="2" stroke-linejoin="round"><path d="M12 20.5s-7.5-4.6-7.5-10.2A4.3 4.3 0 0 1 12 7.6a4.3 4.3 0 0 1 7.5 2.7C19.5 15.9 12 20.5 12 20.5z"/></svg>`;
-  const pic = m => (m.imageUrl && /^(https?:\/\/|\/api\/media\/)/i.test(m.imageUrl)) ? `<img src="${esc(m.imageUrl)}" alt="" loading="lazy" decoding="async">` : `<span class="emo">${esc(m.emoji || '🍽️')}</span>`;
+  const pic = m => (m.imageUrl && /^(https?:\/\/|\/api\/media\/)/i.test(m.imageUrl)) ? `<img src="${esc(m.imageUrl)}" alt="" loading="lazy" decoding="async">` : `<span class="emo ph" title="Foto belum diunggah">${esc(String(m.name||'?').trim().charAt(0).toUpperCase())}</span>`;
 
   function dishControl(m, q) {
     if (!m.available) return '<span class="soldout-tag">Habis</span>';

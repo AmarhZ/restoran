@@ -238,3 +238,10 @@ button, a, label, select { -webkit-tap-highlight-color: transparent; touch-actio
 @media (prefers-reduced-motion: reduce) {
   ::view-transition-old(root), ::view-transition-new(root), ::view-transition-group(brand) { animation-duration: .01s; }
 }
+
+/* ---- Kotak notifikasi pesanan siap ---- */
+#notify .notify { margin: 20px 0 0; padding: 18px 20px; border: 2px solid var(--ocean); border-radius: 3px 24px 3px 3px; background: var(--paper); color: var(--ink); animation: none; }
+#notify .notify p { margin: 0 0 10px; }
+#notify .notify p:last-child, #notify .notify .btn { margin-bottom: 0; }
+#notify .notify .btn { width: 100%; }
+@media (max-width: 880px) { #notify .notify { margin: 20px 22px 0; } }

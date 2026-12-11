@@ -608,7 +608,7 @@
     $('#s-name-in').value = s.name; $('#s-tagline').value = s.tagline || '';
     $('#s-tax').value = s.taxPercent;
     $('#s-name').textContent = s.name;
-    document.title = `Admin — ${s.name}`;
+    document.title = `Admin | ${s.name}`;
     $('#s-merchant').value = s.qrisMerchant || '';
     renderQris();
   }

@@ -10,7 +10,7 @@
   let config, order, pollTimer, tickTimer, lastMain = '';
 
   async function api(path, opts = {}) {
-    const res = await fetch(path, { method: opts.method || 'GET' });
+    const res = await fetch(path, { method: opts.method || 'GET', headers: opts.body ? { 'Content-Type': 'application/json' } : undefined, body: opts.body ? JSON.stringify(opts.body) : undefined });
     const data = await res.json().catch(() => ({}));
     if (!res.ok) throw new Error(data.error || 'Terjadi kesalahan. Coba lagi.');
     return data;
@@ -115,7 +115,7 @@
     if (root.dataset.key !== key) {
       root.dataset.key = key;
       lastMain = main;
-      root.innerHTML = `<div class="pay-grid"><div id="main">${main}</div><div>${summary(order)}</div></div>`;
+      root.innerHTML = `<div class="pay-grid"><div><div id="main">${main}</div><div id="notify"></div></div><div>${summary(order)}</div></div>`;
       if (pending) bindPending();
     } else if (!pending && main !== lastMain) {
       // hanya digambar ulang jika isinya berubah (animasi tidak berulang tiap polling)
@@ -215,11 +215,60 @@
     } catch { /* tanpa confetti */ }
   }
 
+  // ---------- Notifikasi saat pesanan siap ----------
+  // Hanya di browser yang mendukung Web Push dan konteks aman (HTTPS atau localhost).
+  const pushOk = 'serviceWorker' in navigator && 'PushManager' in window && 'Notification' in window;
+  const ios = /iphone|ipad|ipod/i.test(navigator.userAgent) || (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1);
+  const standalone = window.matchMedia('(display-mode: standalone)').matches || navigator.standalone === true;
+  const isFinal = () => ['completed', 'cancelled', 'expired'].includes(order.status);
+  const keyBytes = b64 => Uint8Array.from(atob(b64.replace(/-/g, '+').replace(/_/g, '/')), c => c.charCodeAt(0));
+
+  function renderNotify() {
+    const box = $('#notify'); if (!box) return;
+    let html = '';
+    if (!isFinal()) {
+      if (!pushOk) {
+        html = ios && !standalone ? '<p class="muted">Ingin dikabari saat pesananmu siap? Di iPhone, pasang dulu di layar utama (Bagikan, lalu Tambah ke Layar Utama), lalu buka dari sana.</p>' : '';
+      } else if (order.push) {
+        html = '<p><strong>Notifikasi aktif.</strong> Kami kabari saat pesananmu siap.</p><button class="btn alt" id="push-off" type="button">Matikan notifikasi</button>';
+      } else if (Notification.permission === 'denied') {
+        html = '<p class="muted">Notifikasi diblokir di browser ini. Izinkan lewat pengaturan situs jika ingin dikabari saat pesanan siap.</p>';
+      } else {
+        html = '<p class="muted" style="margin:0 0 10px">Tidak perlu menunggu sambil menatap layar.</p><button class="btn alt" id="push-on" type="button">Kabari saya saat pesanan siap</button>';
+      }
+    }
+    box.innerHTML = html ? `<div class="panel notify" style="margin-top:16px">${html}</div>` : '';
+    const on = $('#push-on'), off = $('#push-off');
+    if (on) on.addEventListener('click', enablePush);
+    if (off) off.addEventListener('click', disablePush);
+  }
+  async function enablePush() {
+    const btn = $('#push-on'); if (btn) btn.disabled = true;
+    try {
+      if ((await Notification.requestPermission()) !== 'granted') return renderNotify();
+      const { publicKey } = await api('/api/push/key');
+      const reg = await navigator.serviceWorker.ready;
+      let sub = await reg.pushManager.getSubscription();
+      if (!sub) sub = await reg.pushManager.subscribe({ userVisibleOnly: true, applicationServerKey: keyBytes(publicKey) });
+      await api(`/api/orders/${encodeURIComponent(id)}/push`, { method: 'POST', body: { subscription: sub.toJSON() } });
+      order.push = true; renderNotify(); toast('Notifikasi aktif. Kami kabari saat pesananmu siap.');
+    } catch (e) {
+      // Langganan lama dengan kunci server berbeda: buang lalu coba sekali lagi di klik berikutnya.
+      try { const r = await navigator.serviceWorker.ready; const s = await r.pushManager.getSubscription(); if (s) await s.unsubscribe(); } catch { /* abaikan */ }
+      toast('Notifikasi belum bisa diaktifkan. Coba lagi.', true); renderNotify();
+    }
+  }
+  async function disablePush() {
+    try { await api(`/api/orders/${encodeURIComponent(id)}/push`, { method: 'DELETE' }); order.push = false; renderNotify(); toast('Notifikasi dimatikan.'); }
+    catch (e) { toast(e.message, true); }
+  }
+
   function apply(o) {
     const prev = order;
     const changed = o.status !== prev.status || !!o.payment.claimedAt !== !!prev.payment.claimedAt;
     order = o;
     if (changed || order.status !== 'pending_payment') render();
+    if (changed || !!o.push !== !!prev.push) renderNotify();
     if (changed && order.status === 'paid') { toast('Pembayaran dikonfirmasi. Terima kasih!'); celebrate(); }
   }
 
@@ -248,8 +297,9 @@
       return;
     }
     $('#brand-name').textContent = config.name;
-    document.title = `Pembayaran — ${config.name}`;
+    document.title = `Pembayaran | ${config.name}`;
     render();
+    renderNotify();
     if (order.status === 'paid') celebrate();
     stream();
     poll();

@@ -3,7 +3,7 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
-  <title>Warung Senja — Pesan dari meja</title>
+  <title>Warung Senja | Pesan dari meja</title>
   <meta name="description" content="Pesan makanan, minuman, dan snack langsung dari ponselmu. Bayar dengan QRIS.">
   <link rel="preconnect" href="https://fonts.googleapis.com">
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
@@ -27,7 +27,6 @@
         <a class="brand" href="/"><span class="mark" aria-hidden="true"></span><span id="brand-name">Warung Senja</span></a>
         <nav class="top-nav" aria-label="Navigasi utama">
           <a href="#menu" aria-current="true">Menu</a>
-          <a href="#cara">Cara pesan</a>
           <a href="#info">Info restoran</a>
           <a href="#" id="nav-order" hidden>Pesanan saya</a>
         </nav>
@@ -43,14 +42,14 @@
           <p id="banner-tagline">Pilih menu dari ponselmu, bayar dengan QRIS, lalu tunggu di tempat.</p>
           <div class="banner-info">
             <span class="pill" id="banner-open" data-open="1">Buka</span>
-            <span class="pill plain" id="banner-hours">—</span>
+            <span class="pill plain" id="banner-hours">Jam buka belum diisi</span>
           </div>
         </div>
 
         <section class="branch-card" aria-label="Cabang toko">
           <div class="loc-head"><span class="loc-title">Cabangmu</span><button class="link-btn" id="branch-change" type="button" hidden>Ganti cabang</button></div>
           <p class="bc-name" id="bc-name">Pilih cabang</p>
-          <p class="bc-line" id="bc-address">—</p>
+          <p class="bc-line" id="bc-address">Alamat belum diisi</p>
           <p class="bc-line" id="bc-hours"></p>
           <span class="pill" id="bc-open" data-open="1" hidden>Buka</span>
           <button class="btn alt block" id="branch-pick" type="button" hidden>Pilih cabang</button>
@@ -89,15 +88,6 @@
           <div class="cards" id="menu-root" aria-live="polite" aria-busy="true"><article class="dish skel" aria-hidden="true"><div class="dish-img"></div><i class="l1"></i><i class="l2"></i><i class="l3"></i><i class="b"></i></article><article class="dish skel" aria-hidden="true"><div class="dish-img"></div><i class="l1"></i><i class="l2"></i><i class="l3"></i><i class="b"></i></article><article class="dish skel" aria-hidden="true"><div class="dish-img"></div><i class="l1"></i><i class="l2"></i><i class="l3"></i><i class="b"></i></article><article class="dish skel" aria-hidden="true"><div class="dish-img"></div><i class="l1"></i><i class="l2"></i><i class="l3"></i><i class="b"></i></article><article class="dish skel" aria-hidden="true"><div class="dish-img"></div><i class="l1"></i><i class="l2"></i><i class="l3"></i><i class="b"></i></article><article class="dish skel" aria-hidden="true"><div class="dish-img"></div><i class="l1"></i><i class="l2"></i><i class="l3"></i><i class="b"></i></article></div>
         </section>
 
-        <section class="sec sec-how" id="cara">
-          <h2>Cara pesan</h2>
-          <ol class="steps">
-            <li class="step"><span class="step-no">1</span><div><h3>Pilih cabang</h3><p>Pilih cabang tempatmu duduk, atau scan QR di meja. Pesananmu langsung masuk ke cabang itu.</p></div></li>
-            <li class="step"><span class="step-no">2</span><div><h3>Pilih menu</h3><p>Tambahkan makanan, minuman, dan snack ke pesanan. Tulis catatan jika perlu.</p></div></li>
-            <li class="step"><span class="step-no">3</span><div><h3>Bayar</h3><p>Scan QRIS dengan e-wallet atau m-banking, lalu tekan "Saya sudah bayar". Dapur mulai memasak setelah kasir mengonfirmasi.</p></div></li>
-          </ol>
-        </section>
-
         <section class="sec sec-info" id="info">
           <div class="info-grid">
             <div>
@@ -106,10 +96,10 @@
               <a class="btn alt" id="map-link" href="#" target="_blank" rel="noopener">Cari di peta</a>
             </div>
             <dl>
-              <dt>Alamat</dt><dd id="info-address">—</dd>
-              <dt>Jam buka</dt><dd id="info-hours">—</dd>
-              <dt>Cabang</dt><dd id="info-branch">—</dd>
-              <dt>Pembayaran</dt><dd>QRIS dari e-wallet atau m-banking apa pun.</dd>
+              <dt>Alamat</dt><dd id="info-address">Belum diisi</dd>
+              <dt>Jam buka</dt><dd id="info-hours">Belum diisi</dd>
+              <dt>Cabang</dt><dd id="info-branch">Belum dipilih</dd>
+              <dt>Pembayaran</dt><dd>Bayar dengan QRIS dari e-wallet atau m-banking apa pun. Dapur mulai memasak setelah kasir mengonfirmasi pembayaran.</dd>
             </dl>
           </div>
         </section>

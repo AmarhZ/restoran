@@ -48,7 +48,6 @@ h1, h2, h3 { font-weight: 700; }
 .inv-item, .inv-foot { border-color: var(--edge); }
 .sum.total { border-top: 3px solid var(--edge); }
 .inv-cta button, .bd-opt { border: 2px solid var(--edge); }
-.sec-how { border-top: 3px solid var(--edge); }
 .step + .step { border-top: 2px dashed var(--line); }
 .step-no { font-size: 3.8rem; }
 

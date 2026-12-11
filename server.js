@@ -17,6 +17,7 @@ const express = require('express');
 const db = require('./lib/db');
 const auth = require('./lib/admin');
 const backup = require('./lib/backup');
+const push = require('./lib/push');
 
 const PORT = Number(process.env.PORT) || 3000;
 
@@ -30,6 +31,25 @@ const { EventEmitter } = require('events');
 const bus = new EventEmitter();
 bus.setMaxListeners(0);
 const emitOrder = o => { bus.emit('o:' + o.id, o); bus.emit('orders'); };
+
+// Notifikasi ke ponsel pelanggan (bila mengaktifkannya) saat pembayaran diterima, pesanan siap, atau dibatalkan.
+// Langganan dihapus begitu pesanan selesai, supaya server tidak menyimpan endpoint lebih lama dari perlu.
+const PUSH_ON = ['paid', 'ready', 'cancelled'];
+const PUSH_END = ['completed', 'cancelled', 'expired'];
+function pushStatus(order) {
+  if (!order.push) return;
+  const end = PUSH_END.includes(order.status);
+  if (PUSH_ON.includes(order.status)) {
+    order.push.at = Date.now();
+    const ep = order.push.endpoint;
+    push.ping(ep).then(code => {
+      if (code === 404 || code === 410) { delete order.push; db.save(); }
+      else if (code && code >= 400) console.warn(`[push] Layanan push menolak (${code}).`);
+    });
+  }
+  if (end) { const keep = order.push; setTimeout(() => { if (order.push === keep) { delete order.push; db.save(); } }, 15000).unref(); }
+  db.save();
+}
 let streams = 0;
 const MAX_STREAMS = 400;
 function openStream(req, res, onBeat) {
@@ -154,6 +174,7 @@ function publicOrder(o) {
     total: o.total,
     customer: { name: o.customer.name, table: o.customer.table },
     branch: o.branch ? { code: o.branch.code, name: o.branch.name } : null,
+    push: !!o.push,
     payment: {
       method: o.payment.method,
       expiresAt: o.payment.expiresAt,
@@ -172,6 +193,7 @@ function expireIfNeeded(order) {
     order.status = 'expired';
     db.save();
     emitOrder(order);
+    pushStatus(order);
   }
 }
 
@@ -365,7 +387,8 @@ app.get('/api/media/:id', (req, res) => {
   res.send(Buffer.from(m.data, 'base64'));
 });
 
-app.post('/api/orders', limiter(Number(process.env.ORDER_RATE_PER_MIN) || 10, 60000), (req, res) => {
+const ORDER_RATE = Number(process.env.ORDER_RATE_PER_MIN) || 10; // pesanan per menit per IP; batas lain mengikutinya
+app.post('/api/orders', limiter(ORDER_RATE, 60000), (req, res) => {
   const s = db.settings;
   if (!s.open) return res.status(403).json({ error: 'Restoran sedang tutup. Pemesanan belum bisa dilakukan.' });
   if (!qrisSource()) return res.status(503).json({ error: 'Pembayaran QRIS belum diatur oleh restoran. Silakan hubungi kasir.' });
@@ -442,6 +465,43 @@ app.get('/api/orders/:id', (req, res) => {
 });
 
 // Pelanggan menekan "Saya sudah bayar". Ini hanya menandai; kasir yang mengonfirmasi.
+// ---- Notifikasi push ----
+const PUSH_OPEN = ['pending_payment', 'paid', 'preparing', 'ready'];
+app.get('/api/push/key', (req, res) => res.json({ publicKey: push.publicKey }));
+app.post('/api/orders/:id/push', limiter(ORDER_RATE * 2, 60000), (req, res) => {
+  const order = db.orders.find(o => o.id === req.params.id);
+  if (!order) return res.status(404).json({ error: 'Pesanan tidak ditemukan.' });
+  if (!PUSH_OPEN.includes(order.status)) return res.status(409).json({ error: 'Pesanan ini sudah selesai.' });
+  const ep = push.allowedEndpoint(req.body && req.body.subscription && req.body.subscription.endpoint);
+  if (!ep) return res.status(400).json({ error: 'Langganan notifikasi tidak valid.' });
+  order.push = { endpoint: ep, at: Date.now() };
+  db.save();
+  res.json({ ok: true });
+});
+app.delete('/api/orders/:id/push', limiter(ORDER_RATE * 2, 60000), (req, res) => {
+  const order = db.orders.find(o => o.id === req.params.id);
+  if (!order) return res.status(404).json({ error: 'Pesanan tidak ditemukan.' });
+  delete order.push;
+  db.save();
+  res.json({ ok: true });
+});
+// Dipanggil service worker saat ada ping: kembalikan teks notifikasi untuk pesanan milik langganan itu.
+app.post('/api/push/inbox', limiter(ORDER_RATE * 6, 60000), (req, res) => {
+  const ep = req.body && req.body.endpoint;
+  const mine = typeof ep === 'string' ? db.orders.filter(o => o.push && o.push.endpoint === ep) : [];
+  const o = mine.sort((a, b) => (b.push.at || 0) - (a.push.at || 0))[0];
+  const name = db.settings.name;
+  if (!o) return res.json({ title: name, body: 'Ada pembaruan untuk pesananmu.', url: '/', tag: 'pesanan' });
+  const code = o.id.slice(-6);
+  const text = {
+    paid: ['Pembayaran diterima', 'Pesananmu sudah masuk ke dapur.'],
+    preparing: ['Pesananmu sedang disiapkan', 'Dapur sedang memasak.'],
+    ready: ['Pesananmu siap!', o.customer.table ? `Segera diantar ke Meja ${o.customer.table}.` : 'Silakan ambil pesananmu.'],
+    cancelled: ['Pesanan dibatalkan', 'Hubungi kasir jika kamu sudah membayar.']
+  }[o.status] || ['Pembaruan pesanan', 'Buka untuk melihat status pesananmu.'];
+  res.json({ title: text[0], body: `${text[1]} (${name} · ${code})`, url: `/bayar.html?o=${encodeURIComponent(o.id)}`, tag: 'pesanan-' + code });
+});
+
 app.post('/api/orders/:id/claim', limiter(20, 60000), (req, res) => {
   const order = db.orders.find(o => o.id === req.params.id);
   if (!order) return res.status(404).json({ error: 'Pesanan tidak ditemukan.' });
@@ -544,6 +604,7 @@ admin.patch('/orders/:id', (req, res) => {
   if (next === 'paid') order.payment.paidAt = new Date().toISOString();
   db.save();
   emitOrder(order);
+  pushStatus(order);
   res.json({ ok: true, status: next });
 });
 
@@ -854,6 +915,7 @@ kitchen.patch('/orders/:id', (req, res) => {
   order.status = next;
   db.save();
   emitOrder(order);
+  pushStatus(order);
   res.json({ ok: true, status: next });
 });
 kitchen.get('/stream', orderStream);
@@ -904,7 +966,7 @@ app.listen(PORT, () => {
   console.log(`\n  ${db.settings.name} berjalan di http://localhost:${PORT}`);
   console.log(`  Admin:      http://localhost:${PORT}/admin/`);
   console.log(`  Pembayaran: QRIS statis dengan konfirmasi kasir`);
-  if (!qrisSource()) console.log('  ⚠  Gambar QRIS belum diunggah — buka Admin > Pengaturan > Pembayaran QRIS agar pelanggan bisa memesan.');
+  if (!qrisSource()) console.log('  ⚠  Gambar QRIS belum diunggah. Buka Admin > Pengaturan > Pembayaran QRIS agar pelanggan bisa memesan.');
   if (!persistent) console.log('  ⚠  Penyimpanan tidak permanen (disk read-only/sementara). Pesanan, menu, dan gambar QRIS bisa hilang saat restart. Gunakan hosting dengan volume persisten, atau set DATA_DIR.');
   if (auth.mode() === 'setup') {
     console.log('  ⚠  Akun admin belum dibuat. Buka /admin/ lalu masukkan kode setup berikut:');

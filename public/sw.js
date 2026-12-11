@@ -67,3 +67,34 @@ self.addEventListener('fetch', e => {
     return hit || (await net) || Response.error();
   })());
 });
+
+// ---- Notifikasi push ----
+// Ping dari server kosong; teksnya diambil dari server berdasarkan langganan perangkat ini.
+// Bila halaman pesanan sedang terbuka dan terlihat, notifikasi dilewati karena halamannya sudah berubah sendiri.
+self.addEventListener('push', e => {
+  e.waitUntil((async () => {
+    const wins = await self.clients.matchAll({ type: 'window', includeUncontrolled: true });
+    if (wins.some(w => w.visibilityState === 'visible' && w.focused)) return;
+    let msg = { title: 'Warung Senja', body: 'Ada pembaruan untuk pesananmu.', url: '/', tag: 'pesanan' };
+    try {
+      const sub = await self.registration.pushManager.getSubscription();
+      if (sub) {
+        const r = await fetch('/api/push/inbox', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ endpoint: sub.endpoint }) });
+        if (r.ok) msg = { ...msg, ...(await r.json()) };
+      }
+    } catch { /* offline: pakai teks umum */ }
+    await self.registration.showNotification(msg.title, { body: msg.body, tag: msg.tag, renotify: true, icon: '/img/icon-192.png', badge: '/img/icon-192.png', data: { url: msg.url } });
+  })());
+});
+
+self.addEventListener('notificationclick', e => {
+  e.notification.close();
+  const url = (e.notification.data && e.notification.data.url) || '/';
+  e.waitUntil((async () => {
+    const wins = await self.clients.matchAll({ type: 'window', includeUncontrolled: true });
+    const same = wins.find(w => new URL(w.url).pathname + new URL(w.url).search === url);
+    if (same) return same.focus();
+    if (wins[0] && 'navigate' in wins[0]) { try { await wins[0].navigate(url); return wins[0].focus(); } catch { /* buka jendela baru */ } }
+    return self.clients.openWindow(url);
+  })());
+});

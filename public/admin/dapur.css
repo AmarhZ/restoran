@@ -14,10 +14,10 @@ button { cursor: pointer; }
 
 /* PIN */
 .pin { min-height: 100dvh; display: grid; place-items: center; padding: 24px; }
-.pin form { width: min(360px, 100%); display: grid; gap: 14px; text-align: center; }
+.pin form { width: min(360px, 100%); display: grid; grid-template-columns: minmax(0, 1fr); gap: 14px; text-align: center; }
 .pin h1 { margin: 0; font: italic 700 3rem/1 var(--display); }
 .pin p { margin: 0; color: #c9c4d6; }
-.pin input { text-align: center; font-size: 2rem; letter-spacing: .4em; padding: 12px; border: 3px solid var(--cream); border-radius: 4px; background: transparent; }
+.pin input { text-align: center; width: 100%; min-width: 0; box-sizing: border-box; font-size: 2rem; letter-spacing: .4em; padding: 12px; border: 3px solid var(--cream); border-radius: 4px; background: transparent; }
 .pin .err { color: var(--coral); font-weight: 700; }
 .pin .alt { color: #c9c4d6; font-size: .9rem; }
 .btn { padding: 14px 22px; border: 3px solid var(--cream); border-radius: 4px 16px 4px 16px; background: var(--cream); color: var(--deep); font-weight: 800; font-size: 1.05rem; }
