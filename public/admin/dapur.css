@@ -93,3 +93,10 @@ button { cursor: pointer; }
   .tk-table { font-size: 2.2rem; }
 }
 @media (prefers-reduced-motion: reduce) { .tk.baru { animation: none; } }
+
+/* Masuk dengan akun koki */
+.pin button.alt { background: none; border: 0; text-decoration: underline; cursor: pointer; min-height: 44px; font: inherit; color: #c9c4d6; }
+.pin input.txt { letter-spacing: 0; font-size: 1.1rem; text-align: left; color: var(--cream); font-family: inherit; }
+.pin input.txt::placeholder { color: #c9c4d6; }
+.pin #acc-form { display: grid; }
+.pin #acc-form[hidden] { display: none; }

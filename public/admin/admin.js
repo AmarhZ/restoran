@@ -30,6 +30,19 @@
   ];
 
   let token = sessionStorage.getItem('ws_admin') || '';
+  let me = { role: 'owner', root: true };
+  const isOwner = () => me.role === 'owner';
+  const ROLE_LABEL = { owner: 'Admin', cashier: 'Kasir', warehouse: 'Gudang', cook: 'Koki' };
+  const HOME_TAB = { owner: 'orders', cashier: 'orders', warehouse: 'menu' };
+  // Elemen bertanda data-roles="..." hanya tampil untuk peran yang tertulis.
+  function applyRole() {
+    document.body.dataset.role = me.role;
+    $$('[data-roles]').forEach(el => el.classList.toggle('role-off', !el.dataset.roles.split(' ').includes(me.role)));
+    const wh = me.role === 'warehouse';
+    $('#nav-menu').textContent = wh ? 'Stok' : 'Menu';
+    $('#menu-h1').textContent = wh ? 'Stok' : 'Menu';
+    $('#menu-sub').textContent = wh ? 'Atur sisa porsi, stok harian, dan ketersediaan menu. Setiap perubahan tercatat di riwayat.' : 'Kelola makanan, minuman, dan snack.';
+  }
   let orders = [], menu = [], branches = [], settings = null;
   let branchFilter = 'all';
   let filter = 'active';
@@ -67,7 +80,7 @@
     $('#setup-form').hidden = authMode !== 'setup';
     $('#login-form').hidden = authMode === 'setup';
   }
-  function logout() { if (streamCtl) { streamCtl.abort(); streamCtl = null; } live = false; token = ''; sessionStorage.removeItem('ws_admin'); showLogin(); }
+  function logout() { document.body.removeAttribute('data-role'); me = { role: 'owner', root: true }; if (streamCtl) { streamCtl.abort(); streamCtl = null; } live = false; token = ''; sessionStorage.removeItem('ws_admin'); showLogin(); }
 
   $('#login-form').addEventListener('submit', async e => {
     e.preventDefault();
@@ -124,6 +137,9 @@
 
   // ---------- Tab ----------
   function setTab(name) {
+    const nav = $(`.side-nav [data-tab="${name}"]`);
+    if (!nav || nav.classList.contains('role-off')) name = HOME_TAB[me.role] || 'orders';
+    window.dispatchEvent(new CustomEvent('admin:tab', { detail: name }));
     $$('.side-nav button').forEach(b => b.setAttribute('aria-current', b.dataset.tab === name ? 'page' : 'false'));
     $$('.tab').forEach(t => { t.hidden = t.id !== 'tab-' + name; });
   }
@@ -191,18 +207,18 @@
     if (!list.length) {
       root.innerHTML = scoped().length
         ? `<div class="empty">${ART}<strong>Tidak ada pesanan di tab ini</strong><p>Ada ${scoped().length} pesanan di tab lain.</p><div class="empty-act"><button class="btn primary" type="button" data-f="all">Lihat semua pesanan</button></div></div>`
-        : `<div class="empty">${ART}<strong>Belum ada pesanan masuk</strong><p>Halaman ini memperbarui diri sendiri. Begitu pelanggan memesan, pesanannya muncul di sini dan kamu mendengar bunyi pemberitahuan.</p><div class="empty-act"><a class="btn primary" href="/" target="_blank" rel="noopener">Buka halaman pelanggan</a><button class="btn" type="button" data-go="settings">Cek pengaturan</button></div></div>`;
+        : `<div class="empty">${ART}<strong>Belum ada pesanan masuk</strong><p>Halaman ini memperbarui diri sendiri. Begitu pelanggan memesan, pesanannya muncul di sini dan kamu mendengar bunyi pemberitahuan.</p><div class="empty-act"><a class="btn primary" href="/" target="_blank" rel="noopener">Buka halaman pelanggan</a><button class="btn" type="button" data-go="settings" data-roles="owner">Cek pengaturan</button></div></div>`;
       return;
     }
     root.innerHTML = list.map(o => {
-      const next = NEXT[o.status];
+      const next = NEXT[o.status] && (isOwner() || ['paid', 'completed'].includes(NEXT[o.status].to)) ? NEXT[o.status] : null; // koki yang memasak
       const claimed = o.status === 'pending_payment' && o.payment.claimedAt;
       return `<article class="order${fresh.has(o.id) ? ' fresh' : ''}${claimed ? ' claimed' : ''}">
         <div class="order-top">
           <div>
             <div class="order-code">${esc(o.id.slice(-6))}</div>
             <div class="order-meta">${esc(o.customer.name)}${o.customer.table ? ` · Meja ${esc(o.customer.table)}` : ''}${o.phone ? ` · ${esc(o.phone)}` : ''}</div>
-            <div class="order-meta">${o.branch ? `<strong>${esc(o.branch.name)}</strong> · ` : ''}${esc(timeFmt(o.createdAt))} · QRIS</div>
+            <div class="order-meta">${o.branch ? `<strong>${esc(o.branch.name)}</strong> · ` : ''}${esc(timeFmt(o.createdAt))} · ${o.payment.method === 'cash' ? 'Tunai' : 'QRIS'}${o.source === 'kasir' ? ` · manual oleh ${esc(o.createdBy)}` : ''}${o.confirmedBy && o.confirmedBy !== o.createdBy ? ` · dikonfirmasi ${esc(o.confirmedBy)}` : ''}</div>
           </div>
           <span class="pill ${esc(o.status)}">${esc(STATUS_LABEL[o.status] || o.status)}</span>
         </div>
@@ -310,30 +326,55 @@
   function renderStockSelect() {
     const sel = $('#stock-branch');
     sel.hidden = branches.length < 2;
-    sel.innerHTML = '<option value="all">Ketersediaan: semua cabang</option>' + branches.map(b => `<option value="${esc(b.id)}">Ketersediaan: ${esc(b.name)}</option>`).join('');
+    // Kasir tidak punya izin mengubah menu di semua cabang sekaligus.
+    if (!isOwner() && stockView === 'all' && branches.length) stockView = branches[0].id;
+    sel.innerHTML = (isOwner() ? '<option value="all">Ketersediaan: semua cabang</option>' : '') + branches.map(b => `<option value="${esc(b.id)}">Ketersediaan: ${esc(b.name)}</option>`).join('');
     if (stockView !== 'all' && !branches.some(b => b.id === stockView)) stockView = 'all';
     sel.value = stockView;
   }
+  // Cabang yang dipakai untuk kolom sisa porsi: cabang terpilih, atau satu-satunya cabang.
+  const stockBranch = () => branches.find(b => b.id === stockView) || (branches.length === 1 ? branches[0] : null);
+  const leftOf = (b, id) => (b && b.stock && Number.isInteger(b.stock[id])) ? b.stock[id] : null;
+  function rowState(m) {
+    const br = branches.find(b => b.id === stockView);
+    const sb = stockBranch();
+    const left = leftOf(sb, m.id);
+    const soldIn = branches.filter(b => (b.soldOut || []).includes(m.id));
+    const on = (br ? (m.available && !(br.soldOut || []).includes(m.id)) : m.available) && left !== 0;
+    const tags = (m.options && m.options.length ? `<span class="tag">${m.options.length} grup pilihan</span>` : '') +
+      (!br && soldIn.length ? `<span class="tag bad">Habis di ${soldIn.length} cabang</span>` : '') +
+      (br && !m.available ? '<span class="tag bad">Nonaktif di semua cabang</span>' : '') +
+      (left === 0 ? '<span class="tag bad">Stok habis, isi sisa porsi untuk membuka</span>' : left !== null && left <= 5 ? `<span class="tag warn">Sisa ${left}</span>` : '');
+    return { on, left, tags, lock: (br && !m.available) || left === 0 };
+  }
   function renderMenu() {
     const br = branches.find(b => b.id === stockView);
-    $('#stock-hint').textContent = br ? `Mengatur menu yang habis di ${br.name} saja. Cabang lain tidak terpengaruh.` : (branches.length > 1 ? 'Saklar ini mematikan menu di semua cabang. Pilih satu cabang di atas untuk menandai habis hanya di sana.' : '');
+    const sb = stockBranch();
+    $('#stock-hint').textContent = (br ? `Mengatur menu yang habis di ${br.name} saja. Cabang lain tidak terpengaruh.` : (branches.length > 1 ? 'Saklar ini mematikan menu di semua cabang. Pilih satu cabang di atas untuk menandai habis hanya di sana dan mengisi sisa porsi.' : '')) +
+      (sb ? ' Sisa porsi dikosongkan = tidak dibatasi. Setiap pesanan menahan porsinya, dan stok 0 menandai menu habis otomatis.' : '');
+    $('#stock-reset').hidden = !sb || !menu.some(m => m.dailyStock);
     const rows = [...menu].sort((a, b) => a.category.localeCompare(b.category) || a.name.localeCompare(b.name));
     $('#menu-rows').innerHTML = rows.length ? rows.map(m => {
-      const soldIn = branches.filter(b => (b.soldOut || []).includes(m.id));
-      const on = br ? (m.available && !(br.soldOut || []).includes(m.id)) : m.available;
-      const tags = (m.options && m.options.length ? `<span class="tag">${m.options.length} grup pilihan</span>` : '') +
-        (!br && soldIn.length ? `<span class="tag bad">Habis di ${soldIn.length} cabang</span>` : '') +
-        (br && !m.available ? '<span class="tag bad">Nonaktif di semua cabang</span>' : '');
+      const st = rowState(m);
       return `
-      <tr>
+      <tr data-row="${esc(m.id)}">
         <td class="em" aria-hidden="true">${m.photo ? `<img class="mthumb" src="${esc(m.photo)}" alt="" loading="lazy">` : esc(m.emoji || '🍽️')}</td>
-        <td><strong>${esc(m.name)}</strong><span class="sub">${tags}${esc(m.desc || '')}</span></td>
+        <td><strong>${esc(m.name)}</strong><span class="sub"><span data-tags>${st.tags}</span>${esc(m.desc || '')}</span></td>
         <td>${esc(CAT_LABEL[m.category] || m.category)}</td>
         <td class="r">${rp(m.price)}</td>
-        <td><label class="switch"><input type="checkbox" data-avail="${esc(m.id)}" ${on ? 'checked' : ''} ${br && !m.available ? 'disabled' : ''} aria-label="Tersedia: ${esc(m.name)}"><i></i></label></td>
-        <td><div class="acts"><button class="btn small" data-edit="${esc(m.id)}">Ubah</button><button class="btn small danger" data-del="${esc(m.id)}">Hapus</button></div></td>
+        <td>${sb ? `<input class="stock-in" type="number" min="0" max="9999" step="1" inputmode="numeric" placeholder="Bebas" value="${st.left === null ? '' : st.left}" data-stock="${esc(m.id)}" aria-label="Sisa porsi ${esc(m.name)}${branches.length > 1 ? ' di ' + esc(sb.name) : ''}">` : '<span class="muted">Pilih cabang</span>'}</td>
+        <td><label class="switch"><input type="checkbox" data-avail="${esc(m.id)}" ${st.on ? 'checked' : ''} ${st.lock ? 'disabled' : ''} aria-label="Tersedia: ${esc(m.name)}"><i></i></label></td>
+        <td>${isOwner() ? `<div class="acts"><button class="btn small" data-edit="${esc(m.id)}">Ubah</button><button class="btn small danger" data-del="${esc(m.id)}">Hapus</button></div>` : ''}</td>
       </tr>`;
-    }).join('') : `<tr><td colspan="6"><div class="empty">${ART}<strong>Menu masih kosong</strong><p>Pelanggan belum bisa memesan apa pun.</p><div class="empty-act"><button class="btn primary" type="button" data-go="add">Tambah menu pertama</button></div></div></td></tr>`;
+    }).join('') : `<tr><td colspan="7"><div class="empty">${ART}<strong>Menu masih kosong</strong><p>Pelanggan belum bisa memesan apa pun.</p><div class="empty-act"><button class="btn primary" type="button" data-go="add" data-roles="owner">Tambah menu pertama</button></div></div></td></tr>`;
+  }
+  // Perbarui satu baris tanpa menggambar ulang tabel, supaya fokus keyboard tidak hilang.
+  function refreshRow(id) {
+    const m = menu.find(x => x.id === id), tr = $(`#menu-rows tr[data-row="${CSS.escape(id)}"]`);
+    if (!m || !tr) return;
+    const st = rowState(m), sw = $('[data-avail]', tr);
+    $('[data-tags]', tr).innerHTML = st.tags;
+    sw.checked = st.on; sw.disabled = st.lock;
   }
   $('#stock-branch').addEventListener('change', e => { stockView = e.target.value; renderMenu(); });
   async function loadMenu() { menu = await API('/menu'); renderMenu(); }
@@ -446,6 +487,7 @@
     renderPhoto();
     opts = m ? JSON.parse(JSON.stringify(m.options || [])) : [];
     renderOpts();
+    $('#m-daily').value = m && m.dailyStock ? m.dailyStock : '';
     $('#m-avail').checked = m ? !!m.available : true;
     $('#menu-err').hidden = true;
     dlg.showModal();
@@ -459,6 +501,7 @@
       name: $('#m-name').value, desc: $('#m-desc').value, category: $('#m-cat').value,
       price: Number($('#m-price').value), emoji: $('#m-emoji').value, image: photoId,
       available: $('#m-avail').checked,
+      dailyStock: $('#m-daily').value.trim() === '' ? null : Number($('#m-daily').value),
       options: opts.filter(g => g.name.trim() || g.choices.some(c => c.name.trim())).map(g => ({ ...g, choices: g.choices.filter(c => c.name.trim() || c.price) }))
     };
     try {
@@ -489,9 +532,34 @@
       } else {
         const r = await API('/branches/' + encodeURIComponent(stockView) + '/stock', { method: 'PUT', body: { menu: id, available: t.checked } });
         const b = branches.find(x => x.id === stockView); if (b) b.soldOut = r.soldOut;
-        toast(t.checked ? `Tersedia lagi di ${b.name}.` : `Ditandai habis di ${b.name}.`);
+        loadStockLog(); toast(t.checked ? `Tersedia lagi di ${b.name}.` : `Ditandai habis di ${b.name}.`);
       }
     } catch (ex) { t.checked = !t.checked; toast(ex.message, true); }
+  });
+  $('#menu-rows').addEventListener('change', async e => {
+    const t = e.target.closest('[data-stock]');
+    if (!t) return;
+    const sb = stockBranch(), id = t.dataset.stock;
+    if (!sb) return;
+    const qty = t.value.trim() === '' ? null : Number(t.value);
+    try {
+      const r = await API('/branches/' + encodeURIComponent(sb.id) + '/stock-count', { method: 'PUT', body: { menu: id, qty } });
+      sb.stock = r.stock; sb.soldOut = r.soldOut;
+      refreshRow(id); loadStockLog();
+      const m = menu.find(x => x.id === id);
+      toast(qty === null ? `${m.name}: stok tidak dibatasi.` : `${m.name}: sisa ${qty} porsi.`);
+    } catch (ex) {
+      t.value = leftOf(sb, id) ?? ''; toast(ex.message, true);
+    }
+  });
+  $('#stock-reset').addEventListener('click', async () => {
+    const sb = stockBranch(); if (!sb) return;
+    if (!confirm(`Isi ulang sisa porsi di ${sb.name} sesuai stok harian tiap menu? Angka sisa porsi saat ini akan ditimpa.`)) return;
+    try {
+      const r = await API('/branches/' + encodeURIComponent(sb.id) + '/stock-reset', { method: 'POST' });
+      sb.stock = r.stock; sb.soldOut = r.soldOut;
+      renderMenu(); loadStockLog(); toast(`Stok harian diisi untuk ${r.count} menu.`);
+    } catch (ex) { toast(ex.message, true); }
   });
 
   // ---------- Opsi menu ----------
@@ -839,16 +907,57 @@
   $$('.side-nav button').forEach(b => b.addEventListener('click', () => { if (b.dataset.tab === 'settings') { renderKds(); loadStorage(); } }));
 
   // ---------- Mulai ----------
+  // Ganti password sendiri (akun staf)
+  const pdlg = $('#pw-dialog');
+  $('#own-pw').addEventListener('click', () => { $('#pw-cur').value = $('#pw-new').value = ''; $('#pw-err').hidden = true; pdlg.showModal(); $('#pw-cur').focus(); });
+  $('#pw-cancel').addEventListener('click', () => pdlg.close());
+  $('#pw-form').addEventListener('submit', async e => {
+    e.preventDefault();
+    try {
+      const d = await API('/me/password', { method: 'POST', body: { current: $('#pw-cur').value, password: $('#pw-new').value } });
+      token = d.token; sessionStorage.setItem('ws_admin', token);
+      pdlg.close(); toast('Password diganti.');
+    } catch (ex) { const er = $('#pw-err'); er.textContent = ex.message; er.hidden = false; }
+  });
+
+  // Riwayat stok (Admin dan Gudang)
+  async function loadStockLog() {
+    if (!(isOwner() || me.role === 'warehouse')) return;
+    try {
+      const log = await API('/stock-log?limit=40');
+      $('#stock-log').innerHTML = log.length
+        ? `<table class="tbl"><thead><tr><th>Waktu</th><th>Oleh</th><th>Perubahan</th></tr></thead><tbody>${log.map(e => `<tr><td>${esc(timeFmt(e.t))}</td><td>${esc(e.u)}</td><td>${esc(e.d)}</td></tr>`).join('')}</tbody></table>`
+        : '<p class="muted">Belum ada perubahan stok yang tercatat.</p>';
+    } catch (ex) { /* sesi berakhir ditangani API() */ }
+  }
+
   async function start() {
     $('#login-view').hidden = true; $('#app-view').hidden = false;
     try {
-      loadAccountMode();
-      settings = await API('/settings');
-      fillSettings();
-      await Promise.all([loadMenu(), loadBranches(), loadOrders(true)]);
-    startStream();
+      me = await API('/me');
+      if (me.role === 'cook') { location.replace('/admin/dapur.html'); return; } // koki bekerja di layar dapur
+      applyRole();
+      const who = $('#who');
+      who.textContent = `${me.name} (${ROLE_LABEL[me.role] || me.role}${me.branch ? ', ' + me.branch.name : ''})`; who.hidden = false;
+      $('#own-pw').hidden = me.root;
+      $('#s-name').textContent = me.restaurant || 'Warung Senja';
+      if (isOwner()) {
+        loadAccountMode();
+        settings = await API('/settings');
+        fillSettings();
+      }
+      setTab(HOME_TAB[me.role] || 'orders');
+      const jobs = [loadBranches()];
+      if (isOwner() || me.role === 'warehouse') jobs.push(loadMenu(), loadStockLog());
+      if (isOwner() || me.role === 'cashier') jobs.push(loadOrders(true));
+      await Promise.all(jobs);
+      if (isOwner() || me.role === 'cashier') startStream();
+      window.dispatchEvent(new CustomEvent('admin:ready', { detail: me }));
     } catch (e) { /* 401 sudah ditangani logout() */ }
   }
+
+  // Jembatan untuk pos.js dan akun.js
+  window.AdminKit = { API, toast, esc, rp, $, $$, ART, timeFmt, me: () => me, branches: () => branches, loadOrders: () => loadOrders(false), loadBranches };
 
   if (token) start(); else showLogin();
 })();

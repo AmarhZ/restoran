@@ -175,12 +175,29 @@
     } catch (ex) { showPin(ex.message); }
   });
 
+  // Masuk dengan akun koki (atau admin)
+  const showMode = acc => { $('#pin-form').hidden = acc; $('#acc-form').hidden = !acc; (acc ? $('#acc-user') : $('#pin-in')).focus(); };
+  $('#to-acc').addEventListener('click', () => showMode(true));
+  $('#to-pin').addEventListener('click', () => showMode(false));
+  $('#acc-form').addEventListener('submit', async e => {
+    e.preventDefault();
+    const er = $('#acc-err'); er.hidden = true;
+    try {
+      const res = await fetch('/api/admin/login', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ username: $('#acc-user').value, password: $('#acc-pass').value }) });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) throw new Error(data.error || 'Gagal masuk.');
+      if (data.role !== 'cook' && data.role !== 'owner') throw new Error('Akun ini bukan koki atau admin. Pakai akun koki.');
+      $('#acc-pass').value = '';
+      store.set('ws_kds', data.token); token = data.token; start();
+    } catch (ex) { er.textContent = ex.message; er.hidden = false; }
+  });
+
   async function start() {
     token = pickToken();
     if (!token) return showPin();
     try { info = await API('/info'); } catch { return; }
     $('#pin-view').hidden = true; $('#board-view').hidden = false;
-    $('#b-name').textContent = 'Dapur · ' + info.name;
+    $('#b-name').textContent = 'Dapur ' + info.name + (info.user && info.user !== 'dapur (PIN)' ? ' (' + info.user + ')' : '');
     const many = info.branches.length > 1;
     $('#b-branch-wrap').hidden = !many;
     $('#b-branch').innerHTML = '<option value="all">Semua cabang</option>' + info.branches.map(b => `<option value="${esc(b.code)}">${esc(b.name)}</option>`).join('');

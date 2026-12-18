@@ -225,7 +225,7 @@
       <div class="dish-img" data-cat="${esc(m.category)}">${pic(m)}<span class="tick" aria-hidden="true">${q ? '✓' : ''}</span></div>
       <h3 class="dish-name">${esc(m.name)}</h3>
       <p class="dish-desc">${esc(m.desc || '')}</p>
-      <div class="dish-price">${rp(m.price)}</div>
+      <div class="dish-price">${rp(m.price)}${m.available && Number.isInteger(m.left) && m.left <= 5 ? `<small class="dish-left">Sisa ${m.left}</small>` : ""}</div>
       <div class="dish-act">
         <button class="btn-soft" type="button" data-fav="${esc(m.id)}" aria-pressed="${isFav}" aria-label="${isFav ? 'Hapus' : 'Tambahkan'} ${esc(m.name)} ${isFav ? 'dari' : 'ke'} favorit">${heart(isFav)}<span class="t">Favorit</span></button>
         ${dishControl(m, q)}
@@ -294,6 +294,11 @@
     let l = cart.find(x => x.k === k);
     const prev = l ? l.qty : 0;
     qty = Math.max(0, Math.min(20, qty));
+    // Batasi sesuai sisa porsi di cabang ini (menu yang sama berbagi satu sisa).
+    if (Number.isInteger(m.left)) {
+      const room = m.left - (qtyOf(id) - prev);
+      if (qty > room) { qty = Math.max(0, room); toast(room > 0 ? `Stok ${m.name} tinggal ${m.left} porsi.` : `${m.name} sudah habis.`, 'bad'); }
+    }
     if (qty === 0) cart = cart.filter(x => x.k !== k);
     else if (l) l.qty = qty;
     else cart.push({ k, id, sel: sel || {}, qty, note: note || '' });
@@ -311,6 +316,7 @@
   function openOptions(id) {
     const m = menuById(id);
     if (!m || !m.available) return;
+    if (Number.isInteger(m.left) && m.left - qtyOf(id) <= 0) { toast(`Stok ${m.name} tinggal ${m.left} porsi dan semuanya sudah ada di pesananmu.`, 'bad'); return; }
     opt = { m, sel: {}, qty: 1 };
     for (const g of m.options) if (g.type === 'single' && g.required) opt.sel[g.id] = [g.choices[0].id];
     $('#od-title').textContent = m.name;
@@ -451,6 +457,7 @@
       window.location.href = '/bayar.html?o=' + encodeURIComponent(order.id);
     } catch (err) {
       setGeoNotice(err.message, 'bad');
+      loadMenu(); // stok mungkin berubah: perbarui sisa porsi
     } finally {
       btn.disabled = !config.payment.ready;
     }
@@ -515,7 +522,7 @@
   $('#checkout').addEventListener('submit', checkout);
   $('#opt-form').addEventListener('submit', submitOpt);
   $('#od-close').addEventListener('click', () => $('#opt-dialog').close());
-  $('#od-inc').addEventListener('click', () => { opt.qty = Math.min(20, opt.qty + 1); updateOpt(); });
+  $('#od-inc').addEventListener('click', () => { opt.qty = Math.min(20, opt.qty + 1, Number.isInteger(opt.m.left) ? Math.max(1, opt.m.left - qtyOf(opt.m.id)) : 20); updateOpt(); });
   $('#od-dec').addEventListener('click', () => { opt.qty = Math.max(1, opt.qty - 1); updateOpt(); });
   $('#od-groups').addEventListener('change', e => {
     const i = e.target.closest('input[data-g]');

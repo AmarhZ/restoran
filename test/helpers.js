@@ -20,7 +20,7 @@ async function startServer({ dir = tmpDir(), env = {} } = {}) {
   const port = await freePort();
   const child = spawn(process.execPath, ['server.js'], {
     cwd: ROOT,
-    env: { ...process.env, PORT: String(port), DATA_DIR: dir, ADMIN_USER: USER, ADMIN_PASSWORD: PASS, ORDER_RATE_PER_MIN: '1000', AUTO_BACKUP: '0', ...env },
+    env: { ...process.env, PORT: String(port), DATA_DIR: dir, ADMIN_USER: USER, ADMIN_PASSWORD: PASS, ORDER_RATE_PER_MIN: '1000', LOGIN_RATE_PER_10MIN: '1000', AUTO_BACKUP: '0', ...env },
     stdio: ['ignore', 'pipe', 'pipe']
   });
   let log = '';

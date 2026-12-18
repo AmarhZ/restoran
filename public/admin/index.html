@@ -16,12 +16,12 @@
   <main id="login-view" class="login" hidden>
     <form id="login-form" class="login-card">
       <h1><span class="mark" aria-hidden="true"></span> Admin</h1>
-      <p class="muted">Masuk untuk mengelola pesanan, menu, dan cabang.</p>
+      <p class="muted">Masuk sebagai admin, kasir, gudang, atau koki.</p>
       <label class="field"><span>Username</span><input id="l-user" autocomplete="username" required></label>
       <label class="field"><span>Password</span><input id="l-pass" type="password" autocomplete="current-password" required></label>
       <div id="login-err" class="notice bad" hidden role="alert"></div>
       <button class="btn primary block" type="submit" style="margin-top:16px">Masuk</button>
-      <p class="muted" style="margin:16px 0 0;font-size:.85rem"><a href="/">← Kembali ke website</a></p>
+      <p class="muted" style="margin:16px 0 0;font-size:.85rem"><a href="/">Kembali ke website</a></p>
     </form>
 
     <form id="setup-form" class="login-card" hidden>
@@ -41,22 +41,26 @@
     <aside class="side">
       <div class="side-brand"><span class="mark" aria-hidden="true"></span><span id="s-name">Warung Senja</span></div>
       <nav class="side-nav" aria-label="Menu admin">
-        <button data-tab="orders" aria-current="page">Pesanan <span class="badge" id="orders-badge" hidden>0</span></button>
-        <button data-tab="menu">Menu</button>
-        <button data-tab="branches">Cabang</button>
-        <button data-tab="report">Laporan</button>
-        <button data-tab="settings">Pengaturan</button>
+        <button data-tab="orders" aria-current="page" data-roles="owner cashier">Pesanan <span class="badge" id="orders-badge" hidden>0</span></button>
+        <button data-tab="manual" data-roles="owner cashier">Pesan manual</button>
+        <button data-tab="menu" data-roles="owner warehouse" id="nav-menu">Menu</button>
+        <button data-tab="branches" data-roles="owner">Cabang</button>
+        <button data-tab="report" data-roles="owner">Laporan</button>
+        <button data-tab="accounts" data-roles="owner">Akun</button>
+        <button data-tab="settings" data-roles="owner">Pengaturan</button>
       </nav>
       <div class="side-foot">
+        <p class="who" id="who" hidden></p>
+        <button id="own-pw" type="button" hidden>Ganti password saya</button>
         <a href="/" target="_blank" rel="noopener">Lihat website</a>
-        <a href="/admin/dapur.html" target="_blank" rel="noopener">Layar dapur</a>
+        <a href="/admin/dapur.html" target="_blank" rel="noopener" data-roles="owner">Layar dapur</a>
         <button id="logout" type="button">Keluar</button>
       </div>
     </aside>
 
     <main class="content">
       <!-- Pesanan -->
-      <section id="tab-orders" class="tab">
+      <section id="tab-orders" class="tab" data-roles="owner cashier">
         <header class="page-head">
           <div><h1>Pesanan</h1><p class="muted">Diperbarui otomatis setiap beberapa detik.</p></div>
           <div class="head-tools"><label class="field inline" id="branch-filter-wrap" hidden><span class="sr-only">Cabang</span><select id="branch-filter" aria-label="Filter cabang"></select></label><label class="sound"><input type="checkbox" id="sound" checked> Bunyi pesanan baru</label></div>
@@ -70,16 +74,86 @@
       <!-- Menu -->
       <section id="tab-menu" class="tab" hidden>
         <header class="page-head">
-          <div><h1>Menu</h1><p class="muted">Kelola makanan, minuman, dan snack.</p></div>
-          <div class="head-tools"><label class="field inline"><span class="sr-only">Stok</span><select id="stock-branch" aria-label="Atur ketersediaan untuk"></select></label><button class="btn primary" id="add-menu" type="button">Tambah menu</button></div>
+          <div><h1 id="menu-h1">Menu</h1><p class="muted" id="menu-sub">Kelola makanan, minuman, dan snack.</p></div>
+          <div class="head-tools"><label class="field inline"><span class="sr-only">Stok</span><select id="stock-branch" aria-label="Atur ketersediaan untuk"></select></label><button class="btn" id="stock-reset" type="button" hidden>Isi ulang stok harian</button><button class="btn primary" id="add-menu" type="button" data-roles="owner">Tambah menu</button></div>
         </header>
         <p class="hint" id="stock-hint" style="margin:0 0 12px"></p>
         <div class="table-wrap">
           <table class="tbl">
-            <thead><tr><th></th><th>Nama</th><th>Kategori</th><th class="r">Harga</th><th>Tersedia</th><th></th></tr></thead>
+            <thead><tr><th></th><th>Nama</th><th>Kategori</th><th class="r">Harga</th><th>Sisa porsi</th><th>Tersedia</th><th></th></tr></thead>
             <tbody id="menu-rows"></tbody>
           </table>
         </div>
+        <section class="panel stock-log" id="stock-log-wrap">
+          <h2>Riwayat stok</h2>
+          <p class="muted">Siapa mengubah sisa porsi atau menandai menu habis, dari yang terbaru.</p>
+          <div id="stock-log"></div>
+        </section>
+      </section>
+
+      <!-- Pesan manual (kasir) -->
+      <section id="tab-manual" class="tab" hidden>
+        <header class="page-head">
+          <div><h1>Pesan manual</h1><p class="muted">Untuk pelanggan yang memesan langsung di kasir. Tunai langsung lunas, QRIS menunggu konfirmasi.</p></div>
+          <div class="head-tools"><label class="field inline" id="pos-branch-wrap" hidden><span class="sr-only">Cabang</span><select id="pos-branch" aria-label="Cabang pesanan"></select></label></div>
+        </header>
+        <div class="pos">
+          <div class="pos-menu">
+            <div class="chips" id="pos-cats" role="tablist" aria-label="Kategori menu"></div>
+            <label class="field"><span class="sr-only">Cari menu</span><input id="pos-search" type="search" placeholder="Cari menu" autocomplete="off"></label>
+            <div id="pos-items" class="pos-items"></div>
+          </div>
+          <aside class="pos-cart" aria-label="Pesanan yang sedang dibuat">
+            <h2>Pesanan</h2>
+            <div id="pos-lines" class="pos-lines"></div>
+            <dl class="pos-sum" id="pos-sum"></dl>
+            <div class="grid2">
+              <label class="field"><span>Nama pelanggan</span><input id="pos-name" maxlength="60" placeholder="Boleh kosong"></label>
+              <label class="field"><span>Meja</span><input id="pos-table" maxlength="10" placeholder="Atau bawa pulang"></label>
+            </div>
+            <fieldset class="pay-choice">
+              <legend>Pembayaran</legend>
+              <label><input type="radio" name="pos-pay" value="cash" checked> Tunai</label>
+              <label><input type="radio" name="pos-pay" value="qris"> QRIS</label>
+            </fieldset>
+            <div id="pos-cash">
+              <label class="field"><span>Uang diterima (Rp)</span><input id="pos-received" type="number" min="0" step="500" inputmode="numeric" placeholder="Kosong = uang pas"></label>
+              <div class="quick" id="pos-quick"></div>
+              <p class="pos-change" id="pos-change" role="status"></p>
+            </div>
+            <div id="pos-err" class="notice bad" hidden role="alert"></div>
+            <button class="btn primary big" id="pos-submit" type="button" disabled>Buat pesanan</button>
+            <div id="pos-result" class="pos-result" hidden role="status"></div>
+          </aside>
+        </div>
+      </section>
+
+      <!-- Akun (Admin): pantau semua pengguna -->
+      <section id="tab-accounts" class="tab" hidden>
+        <header class="page-head">
+          <div><h1>Akun</h1><p class="muted">Pantau semua pengguna: staf, aktivitasnya, dan pelanggan. Diperbarui saat halaman ini dibuka.</p></div>
+          <div class="head-tools"><button class="btn" id="ac-refresh" type="button">Muat ulang</button><button class="btn primary" id="add-staff" type="button">Tambah akun</button></div>
+        </header>
+        <div class="stats" id="ac-stats"></div>
+        <div class="chips" id="ac-tabs" role="tablist" aria-label="Bagian akun">
+          <button type="button" class="chip" role="tab" data-actab="users" aria-selected="true">Pengguna</button>
+          <button type="button" class="chip" role="tab" data-actab="activity" aria-selected="false">Aktivitas</button>
+          <button type="button" class="chip" role="tab" data-actab="customers" aria-selected="false">Pelanggan</button>
+        </div>
+        <div id="ac-users" class="table-wrap">
+          <table class="tbl">
+            <thead><tr><th>Pengguna</th><th>Peran</th><th>Cabang</th><th>Status</th><th>Terakhir aktif</th><th>Pekerjaan</th><th></th></tr></thead>
+            <tbody id="staff-rows"></tbody>
+          </table>
+        </div>
+        <div id="ac-activity" hidden>
+          <label class="field inline"><span class="sr-only">Pengguna</span><select id="ac-user-filter" aria-label="Tampilkan aktivitas"></select></label>
+          <div class="table-wrap"><table class="tbl"><thead><tr><th>Waktu</th><th>Pengguna</th><th>Aktivitas</th><th>Rincian</th></tr></thead><tbody id="ac-log"></tbody></table></div>
+        </div>
+        <div id="ac-customers" class="table-wrap" hidden>
+          <table class="tbl"><thead><tr><th>Pelanggan</th><th>HP</th><th class="r">Pesanan</th><th class="r">Belanja</th><th>Terakhir pesan</th></tr></thead><tbody id="ac-cust"></tbody></table>
+        </div>
+        <p class="hint" style="margin-top:12px">Akun pertama (dibuat saat setup) selalu Admin dan tidak bisa dihapus dari sini. Akun yang dinonaktifkan, dihapus, atau diganti passwordnya langsung keluar dari sesinya. Log menyimpan 500 aktivitas terbaru.</p>
       </section>
 
       <!-- Laporan -->
@@ -260,11 +334,61 @@
           <button class="btn small" type="button" data-preset="tambahan">+ Tambahan</button>
         </div>
       </div>
+      <label class="field"><span>Stok harian (porsi)</span><input id="m-daily" type="number" min="1" max="9999" step="1" inputmode="numeric" placeholder="Kosong = tidak dibatasi"></label>
+      <p class="hint" style="margin-top:-6px">Dipakai tombol "Isi ulang stok harian" di tab Menu. Sisa porsi tiap cabang diatur langsung di tabel menu.</p>
       <label class="check"><input type="checkbox" id="m-avail" checked> Tersedia (di semua cabang)</label>
       <div id="menu-err" class="notice bad" hidden role="alert"></div>
       <div class="dlg-foot">
         <button class="btn" type="button" id="menu-cancel">Batal</button>
         <button class="btn primary" type="submit">Simpan menu</button>
+      </div>
+    </form>
+  </dialog>
+
+  <!-- Dialog pilihan menu untuk pesan manual -->
+  <dialog id="pos-opt">
+    <form id="pos-opt-form" method="dialog">
+      <h2 id="pos-opt-title">Pilihan menu</h2>
+      <div id="pos-opt-groups"></div>
+      <label class="field"><span>Catatan (boleh kosong)</span><input id="pos-opt-note" maxlength="100"></label>
+      <div id="pos-opt-err" class="notice bad" hidden role="alert"></div>
+      <div class="dlg-foot">
+        <button class="btn" type="button" id="pos-opt-cancel">Batal</button>
+        <button class="btn primary" type="submit" id="pos-opt-add">Tambah</button>
+      </div>
+    </form>
+  </dialog>
+
+  <!-- Dialog akun staf -->
+  <dialog id="staff-dialog">
+    <form id="staff-form" method="dialog">
+      <h2 id="staff-dialog-title">Tambah akun</h2>
+      <label class="field"><span>Username</span><input id="st-user" maxlength="30" required autocapitalize="off" spellcheck="false" autocomplete="off"></label>
+      <label class="field"><span id="st-pass-label">Password (minimal 8 karakter)</span><input id="st-pass" type="password" minlength="8" maxlength="100" autocomplete="new-password"></label>
+      <div class="grid2">
+        <label class="field"><span>Peran</span><select id="st-role"><option value="cashier">Kasir (pesanan dan pembayaran)</option><option value="warehouse">Gudang (stok)</option><option value="cook">Koki (layar dapur)</option><option value="owner">Admin (semuanya)</option></select></label>
+        <label class="field" id="st-branch-wrap"><span>Cabang</span><select id="st-branch"></select></label>
+      </div>
+      <label class="check" id="st-off-wrap" hidden><input type="checkbox" id="st-off"> Nonaktifkan akun (tidak bisa masuk)</label>
+      <div id="staff-err" class="notice bad" hidden role="alert"></div>
+      <div class="dlg-foot">
+        <button class="btn danger" type="button" id="st-del" hidden>Hapus akun</button>
+        <button class="btn" type="button" id="st-cancel">Batal</button>
+        <button class="btn primary" type="submit">Simpan akun</button>
+      </div>
+    </form>
+  </dialog>
+
+  <!-- Dialog ganti password sendiri -->
+  <dialog id="pw-dialog">
+    <form id="pw-form" method="dialog">
+      <h2>Ganti password</h2>
+      <label class="field"><span>Password saat ini</span><input id="pw-cur" type="password" required autocomplete="current-password"></label>
+      <label class="field"><span>Password baru (minimal 8 karakter)</span><input id="pw-new" type="password" minlength="8" maxlength="100" required autocomplete="new-password"></label>
+      <div id="pw-err" class="notice bad" hidden role="alert"></div>
+      <div class="dlg-foot">
+        <button class="btn" type="button" id="pw-cancel">Batal</button>
+        <button class="btn primary" type="submit">Ganti password</button>
       </div>
     </form>
   </dialog>
@@ -290,5 +414,7 @@
   <div class="toast" id="toast" role="status" aria-live="polite"></div>
 
   <script src="/admin/admin.js"></script>
+  <script src="/admin/pos.js"></script>
+  <script src="/admin/akun.js"></script>
 </body>
 </html>

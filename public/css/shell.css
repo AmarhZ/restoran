@@ -361,3 +361,6 @@
 .btn-soft { min-width: 44px; }
 .tabs2 button, .icon-btn, .search input, input[type="search"] { min-height: 44px; }
 .icon-btn { min-width: 44px; }
+
+/* Sisa porsi tinggal sedikit: data asli dari stok cabang */
+.dish-left { display: block; font-size: .8rem; font-weight: 600; color: var(--ink-2); font-family: var(--body, 'DM Sans', sans-serif); }

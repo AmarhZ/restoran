@@ -85,6 +85,67 @@ Di tab Menu, pilih cabang pada menu "Ketersediaan" lalu matikan saklar menu yang
 Cabang lain tidak terpengaruh. Saklar pada tampilan "semua cabang" mematikan menu di semua cabang.
 Pelanggan melihat tanda Habis sesuai cabangnya, dan server menolak pesanan menu yang habis.
 
+## Stok per menu (sisa porsi)
+
+Di tab Menu, kolom **Sisa porsi** diisi per cabang (pilih cabang dulu bila ada lebih dari satu). Kosong berarti tidak dibatasi.
+
+- Setiap pesanan langsung **menahan** porsinya, jadi dua pelanggan tidak bisa memesan porsi terakhir yang sama.
+- Stok 0 menandai menu **habis otomatis**. Mengisi stok di atas 0 membukanya lagi.
+- Pesanan yang **dibatalkan** atau **kedaluwarsa** mengembalikan porsinya (sekali saja). Bila pelanggan terlambat bayar dan kasir tetap mengonfirmasi, porsinya ditahan lagi.
+- Semua baris dari menu yang sama (dengan pilihan berbeda) berbagi satu sisa porsi.
+- **Stok harian**: isi "Stok harian" di dialog menu, lalu tekan **Isi ulang stok harian** tiap pagi untuk mengisi semua menu itu sekaligus.
+- Pelanggan melihat "Sisa N" bila tinggal 5 porsi atau kurang, dan jumlah di keranjang dibatasi sesuai sisa. Server tetap memeriksa ulang saat pesanan dibuat.
+- Tenggang kedaluwarsa pesanan: `PAY_WINDOW_MIN` (bawaan 30 menit) dan `PAY_GRACE_MS` (bawaan 60000).
+
+## Pengguna dan halaman
+
+Satu situs, lima jenis pengguna. Masing-masing hanya melihat halaman untuk tugasnya.
+
+| Pengguna | Halaman | Bisa |
+|---|---|---|
+| **Pelanggan** (tanpa akun) | `/` halaman pesan, `/bayar.html` halaman pembayaran | memilih cabang dan menu, memesan, membayar QRIS, memantau status |
+| **Kasir** | `/admin/`: Pesanan dan Pesan manual | konfirmasi pembayaran, pesanan manual (tunai dengan kembalian, atau QRIS), selesaikan dan batalkan pesanan, cetak tiket |
+| **Gudang** | `/admin/`: Stok | sisa porsi per cabang, stok harian, tandai habis, riwayat perubahan stok |
+| **Koki** | `/admin/dapur.html` (login akun langsung ke sini) | papan dapur: mulai siapkan, siap diantar |
+| **Admin** | `/admin/`: semua tab, termasuk Akun | mengatur semuanya, membuat akun, memantau semua pengguna |
+
+Akun pertama (dibuat saat setup, atau dari `ADMIN_USER`/`ADMIN_PASSWORD`) selalu **Admin** dan tidak bisa dihapus. Akun lain dibuat Admin di **Akun > Tambah akun**.
+
+### Izin per peran
+
+| | Admin | Kasir | Gudang | Koki |
+|---|---|---|---|---|
+| Lihat pesanan, konfirmasi bayar, selesaikan, batalkan | ya | ya | tidak | tidak |
+| Pesan manual | ya | ya | tidak | tidak |
+| Memasak (disiapkan, siap diantar) | ya | tidak | tidak | ya (layar dapur) |
+| Sisa porsi, stok harian, tandai habis | ya | tidak | ya | tidak |
+| Tambah, ubah, hapus menu | ya | tidak | tidak | tidak |
+| Cabang, laporan, CSV, pengaturan, QRIS, cadangan, PIN dapur | ya | tidak | tidak | tidak |
+| Akun dan pemantauan pengguna | ya | tidak | tidak | tidak |
+
+- Izin dijaga **di server** dengan daftar putih per peran (`ROLE_ALLOWED`): rute baru otomatis khusus Admin sampai sengaja dibuka. Menyembunyikan tab di layar hanya kemudahan, bukan pengamanan.
+- Kasir, gudang, dan koki bisa **terikat satu cabang**: hanya melihat dan mengubah data cabang itu. Tanpa cabang, mereka melihat semua cabang.
+- Peran dan status akun dibaca dari database tiap permintaan. Akun yang dinonaktifkan, dihapus, atau diganti passwordnya langsung kehilangan sesi, dan perubahan peran langsung berlaku.
+- Koki memakai sesi 7 hari (tablet dapur dipakai seharian), peran lain 12 jam. Layar dapur juga masih bisa dibuka dengan PIN bersama.
+- Staf mengganti password sendiri lewat "Ganti password saya". Admin bisa mereset dari tab Akun.
+- Password staf disimpan sebagai hash scrypt di pengaturan, jadi ikut berkas cadangan. Simpan cadangan seperti menyimpan kata sandi.
+
+### Pesan manual (kasir)
+
+Untuk pelanggan yang datang langsung. Kasir memilih menu (dengan pilihan level pedas dan sebagainya), nama dan meja boleh kosong, lalu:
+
+- **Tunai**: isi uang diterima (atau kosongkan untuk uang pas). Pesanan langsung lunas, masuk ke dapur, dan kembalian tampil. Uang kurang ditolak.
+- **QRIS**: pesanan menunggu pembayaran. Kasir membuka halaman bayar untuk ditunjukkan ke pelanggan, lalu mengonfirmasi di tab Pesanan setelah uang masuk.
+
+Harga dan stok tetap dihitung dan diperiksa di server, sama seperti pesanan pelanggan. Pesanan manual tampil dengan label "manual oleh nama kasir" dan metode pembayarannya.
+
+### Halaman Akun (Admin)
+
+- **Pengguna**: semua akun dengan peran, cabang, status, terakhir aktif dan terakhir masuk, serta ringkasan pekerjaan (pembayaran dikonfirmasi, pesanan manual, pesanan dimasak, jumlah aktivitas). "Sedang aktif" berarti ada aktivitas dalam 5 menit terakhir.
+- **Aktivitas**: log siapa mengerjakan apa (masuk, gagal masuk, konfirmasi bayar, pesan manual, ubah status, isi stok, ubah menu, ubah akun, pemulihan data, dan sebagainya), bisa difilter per pengguna. Menyimpan 500 aktivitas terbaru dan ikut berkas cadangan.
+- **Pelanggan**: dikelompokkan dari pesanan (nomor HP bila ada, kalau tidak nama): jumlah pesanan, total belanja, pesanan terakhir. Tamu kasir tanpa nomor HP tidak dihitung. Pelanggan tidak punya akun, jadi ini hanya rekap pesanan.
+- Percobaan masuk yang gagal dicatat dan dihitung 24 jam terakhir. Batasnya 10 percobaan per 10 menit per IP (`LOGIN_RATE_PER_10MIN`).
+
 ## Laporan, CSV, dan tiket dapur
 
 - Tab **Laporan**: pendapatan, jumlah pesanan, rata-rata, grafik harian, perbandingan cabang, dan menu terlaris
@@ -146,9 +207,9 @@ sudah berubah sendiri.
 
 ## Tes otomatis
 
-`npm test` menjalankan 39 tes (Node bawaan, tanpa dependensi): QRIS dinamis, harga dan validasi opsi menu, stok per cabang,
+`npm test` menjalankan 65 tes (Node bawaan, tanpa dependensi): QRIS dinamis, harga dan validasi opsi menu, stok per cabang,
 alur status, laporan dan CSV, SSE, penyimpanan (SQLite dan JSON, pindahan db.json, restart), cadangan dan pemulihan,
-batas izin layar dapur, dan notifikasi push (tanda tangan VAPID, penolakan endpoint asing, penghapusan langganan). Tiap tes memakai server dan folder data sementara. Batas pesanan per menit bisa diatur
+batas izin layar dapur, peran admin, kasir, gudang, dan koki (izin, cabang, pencabutan sesi, pesan manual, log aktivitas, pemantauan pengguna), stok per menu (menahan, mengembalikan, kedaluwarsa), dan notifikasi push (tanda tangan VAPID, penolakan endpoint asing, penghapusan langganan). Tiap tes memakai server dan folder data sementara. Batas pesanan per menit bisa diatur
 lewat `ORDER_RATE_PER_MIN` (bawaan 10 per IP).
 
 ## Foto menu
@@ -165,6 +226,7 @@ server.js            API, cabang, foto menu, QRIS statis, auth admin
 lib/db.js            data di memori + penyimpanan lewat lib/store.js (SQLite, atau JSON di Node lama)
 lib/store.js         mesin penyimpanan: data/senja.sqlite, atau db.json + media.json
 lib/backup.js        cadangan otomatis harian ke data/backups/
+lib/staff.js         akun staf (admin tambahan, kasir, gudang, koki)
 test/                tes otomatis (npm test)
 data/                senja.sqlite, backups/, dan gambar QRIS (dibuat otomatis, jangan dibagikan)
 public/index.html    landing page + menu + panel pesanan (layout dashboard)

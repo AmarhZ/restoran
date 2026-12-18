@@ -21,7 +21,18 @@
       <input id="pin-in" type="password" inputmode="numeric" pattern="[0-9]*" maxlength="8" placeholder="PIN" autocomplete="off" required>
       <p id="pin-err" class="err" role="alert" hidden></p>
       <button class="btn" type="submit">Masuk</button>
-      <a class="alt" href="/admin/">Masuk sebagai admin</a>
+      <button class="alt" type="button" id="to-acc">Masuk dengan akun koki</button>
+    </form>
+    <form id="acc-form" autocomplete="on" hidden>
+      <h1>Layar dapur</h1>
+      <p>Masuk dengan akun koki atau admin.</p>
+      <label for="acc-user" class="sr-only">Username</label>
+      <input id="acc-user" class="txt" autocomplete="username" placeholder="Username" autocapitalize="off" spellcheck="false" required>
+      <label for="acc-pass" class="sr-only">Password</label>
+      <input id="acc-pass" class="txt" type="password" autocomplete="current-password" placeholder="Password" required>
+      <p id="acc-err" class="err" role="alert" hidden></p>
+      <button class="btn" type="submit">Masuk</button>
+      <button class="alt" type="button" id="to-pin">Masuk dengan PIN</button>
     </form>
   </main>
 

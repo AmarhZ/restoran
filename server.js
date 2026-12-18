@@ -16,13 +16,15 @@ try {
 const express = require('express');
 const db = require('./lib/db');
 const auth = require('./lib/admin');
+const staff = require('./lib/staff')(db, () => auth.username());
 const backup = require('./lib/backup');
 const push = require('./lib/push');
 
 const PORT = Number(process.env.PORT) || 3000;
 
 const { DATA_DIR, persistent } = require('./lib/paths');
-const PAY_WINDOW_MIN = 30; // batas waktu bayar jika pelanggan belum menekan "Saya sudah bayar"
+const PAY_WINDOW_MIN = Number(process.env.PAY_WINDOW_MIN) || 30;
+const PAY_GRACE_MS = process.env.PAY_GRACE_MS !== undefined ? Number(process.env.PAY_GRACE_MS) : 60000; // tenggang setelah batas // batas waktu bayar jika pelanggan belum menekan "Saya sudah bayar"
 const qris = require('./lib/qris');
 const { EventEmitter } = require('events');
 
@@ -66,6 +68,8 @@ const MAX_QRIS_BYTES = 2 * 1024 * 1024;
 const MAX_MEDIA_BYTES = 1536 * 1024;
 const QRIS_EXT = ['png', 'jpg', 'webp'];
 const CATEGORIES = ['makanan', 'minuman', 'snack'];
+const STATUS_TEXT = { pending_payment: 'menunggu bayar', paid: 'dibayar', preparing: 'disiapkan', ready: 'siap diantar', completed: 'selesai', cancelled: 'dibatalkan', expired: 'kedaluwarsa' };
+const rpFmt = n => 'Rp' + Number(n).toLocaleString('id-ID');
 const ORDER_STATUSES = ['pending_payment', 'paid', 'preparing', 'ready', 'completed', 'cancelled', 'expired'];
 
 // ---------- Utilitas ----------
@@ -98,7 +102,23 @@ function findBranch(key) {
 const publicBranch = b => ({ id: b.id, code: b.code, name: b.name, address: b.address, hours: b.hours, open: !!b.open });
 
 // Menu tersedia di cabang bila menu aktif secara umum dan tidak ditandai habis di cabang itu.
-const availableAt = (m, b) => !!m.available && !(b && (b.soldOut || []).includes(m.id));
+// Sisa porsi menu di satu cabang. null = tidak dibatasi.
+const stockOf = (b, id) => (b && b.stock && Number.isInteger(b.stock[id])) ? b.stock[id] : null;
+const availableAt = (m, b) => !!m.available && !(b && (b.soldOut || []).includes(m.id)) && stockOf(b, m.id) !== 0;
+// Stok ditahan saat pesanan dibuat dan dikembalikan bila pesanan batal atau kedaluwarsa.
+function releaseStock(order) {
+  if (!order.holds || order.released) return;
+  const b = db.branches.find(x => order.branch && x.id === order.branch.id);
+  if (b) for (const [id, q] of Object.entries(order.holds)) if (stockOf(b, id) !== null) b.stock[id] += q;
+  order.released = true;
+}
+// Pelanggan terlambat bayar tetapi uangnya masuk: tahan stok lagi (tidak pernah di bawah nol).
+function holdStockAgain(order) {
+  if (!order.holds || !order.released) return;
+  const b = db.branches.find(x => order.branch && x.id === order.branch.id);
+  if (b) for (const [id, q] of Object.entries(order.holds)) if (stockOf(b, id) !== null) b.stock[id] = Math.max(0, b.stock[id] - q);
+  order.released = false;
+}
 
 const rid = () => crypto.randomBytes(3).toString('hex');
 
@@ -189,13 +209,17 @@ function publicOrder(o) {
 // pesanan menunggu kasir dan tidak kedaluwarsa otomatis.
 function expireIfNeeded(order) {
   if (order.status === 'pending_payment' && !order.payment.claimedAt &&
-      Date.now() > new Date(order.payment.expiresAt).getTime() + 60000) {
+      Date.now() > new Date(order.payment.expiresAt).getTime() + PAY_GRACE_MS) {
     order.status = 'expired';
+    releaseStock(order);
     db.save();
     emitOrder(order);
     pushStatus(order);
   }
 }
+
+function sweepExpired() { for (const o of db.orders) if (o.status === 'pending_payment') expireIfNeeded(o); }
+setInterval(sweepExpired, 60000).unref();
 
 // ---------- Auth admin ----------
 function sign(payload) {
@@ -217,11 +241,66 @@ function verifyToken(token) {
 }
 const bearer = req => { const h = req.get('authorization') || ''; return verifyToken(h.startsWith('Bearer ') ? h.slice(7) : ''); };
 // Token admin penuh tidak punya field "s"; token layar dapur (s: 'kitchen') hanya berlaku untuk /api/kitchen.
+// Pengguna admin dibaca dari token, tetapi peran dan status akun selalu dari database,
+// sehingga akun yang dinonaktifkan, dihapus, atau diganti password langsung kehilangan akses.
+function adminUser(p) {
+  if (!p || p.s) return null;
+  if (p.i) {
+    const st = staff.find(p.i);
+    if (!st || st.disabled || p.k !== staff.key(st)) return null;
+    return { id: st.id, name: st.username, role: st.role, branch: st.branch || '' };
+  }
+  return { id: 'root', name: p.u, role: 'owner', branch: '' };
+}
+// Tiap peran hanya boleh yang tertulis di sini; semua rute lain khusus Admin (owner).
+const COMMON_ALLOWED = [['GET', /^\/api\/admin\/me$/], ['POST', /^\/api\/admin\/me\/password$/]];
+const ROLE_ALLOWED = {
+  cashier: [...COMMON_ALLOWED, ['GET', /^\/api\/admin\/(orders|stream|branches)$/], ['PATCH', /^\/api\/admin\/orders\/[^/]+$/], ['POST', /^\/api\/admin\/orders$/]],
+  warehouse: [...COMMON_ALLOWED, ['GET', /^\/api\/admin\/(menu|branches|stock-log)$/], ['PUT', /^\/api\/admin\/branches\/[^/]+\/(stock|stock-count)$/], ['POST', /^\/api\/admin\/branches\/[^/]+\/stock-reset$/]],
+  cook: [...COMMON_ALLOWED] // koki memakai layar dapur (/api/kitchen)
+};
+const ROLE_LABEL = { owner: 'Admin', cashier: 'Kasir', warehouse: 'Gudang', cook: 'Koki' };
+// Langkah status yang boleh dikerjakan kasir (koki memajukan "disiapkan" dan "siap").
+const CASHIER_STATUS = ['paid', 'cancelled', 'completed'];
+
+// Log aktivitas: siapa mengerjakan apa. Disimpan di pengaturan (ikut cadangan), 500 terbaru.
+const AUDIT_MAX = 500;
+function audit(user, action, detail, branchId) {
+  const a = Array.isArray(db.settings.audit) ? db.settings.audit : (db.settings.audit = []);
+  a.unshift({ t: new Date().toISOString(), u: user.name, r: user.role, a: action, d: String(detail || '').slice(0, 200), b: branchId || '' });
+  if (a.length > AUDIT_MAX) a.length = AUDIT_MAX;
+}
+// "Terakhir aktif": dicatat paling sering sekali per menit per pengguna.
+const lastTouch = new Map();
+function touchSeen(u) {
+  const now = Date.now();
+  if (now - (lastTouch.get(u.id) || 0) < 60000) return;
+  lastTouch.set(u.id, now);
+  const iso = new Date(now).toISOString();
+  if (u.id === 'root') db.settings.rootSeen.lastSeen = iso;
+  else { const st = staff.find(u.id); if (st) st.lastSeen = iso; }
+  db.save();
+}
+function markLogin(u) {
+  const iso = new Date().toISOString();
+  if (u.id === 'root') { db.settings.rootSeen.lastLogin = iso; db.settings.rootSeen.lastSeen = iso; }
+  else { const st = staff.find(u.id); if (st) { st.lastLogin = iso; st.lastSeen = iso; } }
+  lastTouch.set(u.id, Date.now());
+  audit(u, 'masuk', '');
+  db.save();
+}
 function adminAuth(req, res, next) {
-  const p = bearer(req);
-  if (!p || p.s) return res.status(401).json({ error: 'Sesi berakhir. Masuk lagi.' });
+  const u = adminUser(bearer(req));
+  if (!u) return res.status(401).json({ error: 'Sesi berakhir. Masuk lagi.' });
+  if (u.role !== 'owner') {
+    const path = req.baseUrl + req.path;
+    if (!(ROLE_ALLOWED[u.role] || []).some(([m, re]) => m === req.method && re.test(path))) return res.status(403).json({ error: `Akun ${ROLE_LABEL[u.role] || u.role} tidak punya izin untuk ini. Hubungi admin.` });
+  }
+  req.user = u;
+  touchSeen(u);
   next();
 }
+const inScope = (req, branchId) => !req.user.branch || req.user.branch === branchId;
 // PIN dapur disimpan sebagai hash scrypt; token dapur otomatis tidak berlaku bila PIN diganti.
 const pinKey = () => String(db.settings.kitchenPinHash || '').slice(0, 16);
 function pinHash(pin) {
@@ -236,7 +315,16 @@ function pinOk(pin) {
 }
 function kitchenAuth(req, res, next) {
   const p = bearer(req);
-  if (!p || (p.s && !(p.s === 'kitchen' && p.k && p.k === pinKey()))) return res.status(401).json({ error: 'Sesi dapur berakhir. Masukkan PIN lagi.' });
+  if (p && p.s) {
+    if (!(p.s === 'kitchen' && p.k && p.k === pinKey())) return res.status(401).json({ error: 'Sesi dapur berakhir. Masukkan PIN lagi.' });
+    req.kuser = { id: 'pin', name: 'dapur (PIN)', role: 'cook', branch: '' };
+    return next();
+  }
+  // Akun koki (atau Admin) masuk dengan username dan password.
+  const u = adminUser(p);
+  if (!u || (u.role !== 'cook' && u.role !== 'owner')) return res.status(401).json({ error: 'Sesi dapur berakhir. Masuk lagi.' });
+  req.kuser = u;
+  touchSeen(u);
   next();
 }
 
@@ -316,6 +404,7 @@ app.post('/api/admin/restore', adminAuth, express.json({ limit: '60mb' }), (req,
   if (backup.persistent) { try { safety = backup.write(`pra-pulihkan-${backup.full(new Date())}.json.gz`); backup.tick(); } catch { /* lanjut tanpa salinan pengaman */ } }
   const e2 = db.importAll(snap);
   if (e2) return res.status(400).json({ error: e2 });
+  audit(req.user, 'pemulihan', `Data dipulihkan: ${db.orders.length} pesanan, ${db.menu.length} menu`); db.save();
   bus.emit('orders');
   res.json({ ok: true, safety, orders: db.orders.length, menu: db.menu.length, branches: db.branches.length });
 });
@@ -353,7 +442,11 @@ app.get('/api/config', (req, res) => {
 // Menu untuk satu cabang (?cabang=kode): menu yang habis di cabang itu ditandai tidak tersedia.
 app.get('/api/menu', (req, res) => {
   const b = findBranch(req.query.cabang);
-  res.json(db.menu.map(m => ({ id: m.id, category: m.category, name: m.name, desc: m.desc, price: m.price, emoji: m.emoji, imageUrl: menuImage(m), available: availableAt(m, b), options: m.options || [] })));
+  sweepExpired(); // pesanan yang tidak dibayar mengembalikan stoknya
+  res.json(db.menu.map(m => {
+    const left = stockOf(b, m.id);
+    return { id: m.id, category: m.category, name: m.name, desc: m.desc, price: m.price, emoji: m.emoji, imageUrl: menuImage(m), available: availableAt(m, b), options: m.options || [], ...(left === null ? {} : { left }) };
+  }));
 });
 
 // QRIS yang dipakai: hasil unggahan admin; jika belum ada, QRIS bawaan project (assets/qris-default.png).
@@ -387,6 +480,60 @@ app.get('/api/media/:id', (req, res) => {
   res.send(Buffer.from(m.data, 'base64'));
 });
 
+// Validasi item, hitung harga di server, dan periksa stok. Dipakai pesanan pelanggan dan pesanan manual kasir.
+function prepareOrder(body, branch) {
+  const s = db.settings;
+  if (!Array.isArray(body.items) || body.items.length === 0 || body.items.length > 50) {
+    return { status: 400, error: 'Pesanan kosong.' };
+  }
+  sweepExpired();
+  // Baris pesanan digabung bila menu dan pilihannya sama.
+  const merged = new Map();
+  for (const it of body.items) {
+    const qty = Number(it && it.qty);
+    if (!it || typeof it.id !== 'string' || !Number.isInteger(qty) || qty < 1 || qty > 20) {
+      return { status: 400, error: 'Data pesanan tidak valid.' };
+    }
+    const m = db.menu.find(x => x.id === it.id);
+    if (!m || !availableAt(m, branch)) return { status: 409, error: `Menu "${m ? m.name : it.id}" sedang habis di ${branch.name}. Perbarui pesananmu.` };
+    const r = resolveSelection(m, it.sel);
+    if (r.error) return { status: 409, error: r.error };
+    const key = m.id + '|' + r.picked.map(p => p.gid + ':' + p.cid).sort().join(',');
+    const cur = merged.get(key) || { m, picked: r.picked, qty: 0, note: '' };
+    cur.qty += qty;
+    cur.note = cur.note || str(it.note, 100);
+    merged.set(key, cur);
+  }
+
+  const items = [];
+  for (const v of merged.values()) {
+    if (v.qty > 20) return { status: 400, error: 'Maksimal 20 porsi per menu.' };
+    const extra = v.picked.reduce((a, p) => a + p.price, 0);
+    items.push({
+      id: v.m.id, name: v.m.name, price: v.m.price + extra, basePrice: v.m.price, qty: v.qty, note: v.note,
+      options: v.picked.map(p => ({ group: p.group, name: p.name, price: p.price }))
+    });
+  }
+
+  // Stok: semua baris dari menu yang sama berbagi satu sisa porsi.
+  const per = new Map();
+  for (const v of merged.values()) per.set(v.m.id, { m: v.m, q: (per.get(v.m.id) || { q: 0 }).q + v.qty });
+  const holds = {};
+  for (const [id, { m, q }] of per) {
+    const left = stockOf(branch, id);
+    if (left === null) continue;
+    if (q > left) return { status: 409, error: `Stok "${m.name}" tinggal ${left} porsi di ${branch.name}. Kurangi jumlahnya.` };
+    holds[id] = q;
+  }
+
+  // Harga selalu dihitung ulang di server dari daftar menu.
+  const subtotal = items.reduce((a, i) => a + i.price * i.qty, 0);
+  const tax = Math.round((subtotal * s.taxPercent) / 100);
+  const total = subtotal + tax;
+  if (total < 1000) return { status: 400, error: 'Total pesanan terlalu kecil.' };
+  return { items, subtotal, tax, total, holds };
+}
+
 const ORDER_RATE = Number(process.env.ORDER_RATE_PER_MIN) || 10; // pesanan per menit per IP; batas lain mengikutinya
 app.post('/api/orders', limiter(ORDER_RATE, 60000), (req, res) => {
   const s = db.settings;
@@ -405,42 +552,9 @@ app.post('/api/orders', limiter(ORDER_RATE, 60000), (req, res) => {
   if (!branch) return res.status(400).json({ error: 'Pilih cabang toko dulu sebelum memesan.' });
   if (!branch.open) return res.status(403).json({ error: `${branch.name} sedang tutup. Pilih cabang lain atau coba lagi nanti.` });
 
-  if (!Array.isArray(body.items) || body.items.length === 0 || body.items.length > 50) {
-    return res.status(400).json({ error: 'Pesanan kosong.' });
-  }
-  // Baris pesanan digabung bila menu dan pilihannya sama.
-  const merged = new Map();
-  for (const it of body.items) {
-    const qty = Number(it && it.qty);
-    if (!it || typeof it.id !== 'string' || !Number.isInteger(qty) || qty < 1 || qty > 20) {
-      return res.status(400).json({ error: 'Data pesanan tidak valid.' });
-    }
-    const m = db.menu.find(x => x.id === it.id);
-    if (!m || !availableAt(m, branch)) return res.status(409).json({ error: `Menu "${m ? m.name : it.id}" sedang habis di ${branch.name}. Perbarui pesananmu.` });
-    const r = resolveSelection(m, it.sel);
-    if (r.error) return res.status(409).json({ error: r.error });
-    const key = m.id + '|' + r.picked.map(p => p.gid + ':' + p.cid).sort().join(',');
-    const cur = merged.get(key) || { m, picked: r.picked, qty: 0, note: '' };
-    cur.qty += qty;
-    cur.note = cur.note || str(it.note, 100);
-    merged.set(key, cur);
-  }
-
-  const items = [];
-  for (const v of merged.values()) {
-    if (v.qty > 20) return res.status(400).json({ error: 'Maksimal 20 porsi per menu.' });
-    const extra = v.picked.reduce((a, p) => a + p.price, 0);
-    items.push({
-      id: v.m.id, name: v.m.name, price: v.m.price + extra, basePrice: v.m.price, qty: v.qty, note: v.note,
-      options: v.picked.map(p => ({ group: p.group, name: p.name, price: p.price }))
-    });
-  }
-
-  // Harga selalu dihitung ulang di server dari daftar menu.
-  const subtotal = items.reduce((a, i) => a + i.price * i.qty, 0);
-  const tax = Math.round((subtotal * s.taxPercent) / 100);
-  const total = subtotal + tax;
-  if (total < 1000) return res.status(400).json({ error: 'Total pesanan terlalu kecil.' });
+  const r = prepareOrder(body, branch);
+  if (r.error) return res.status(r.status).json({ error: r.error });
+  const { items, subtotal, tax, total, holds } = r;
 
   const order = {
     id: newOrderId(),
@@ -451,6 +565,10 @@ app.post('/api/orders', limiter(ORDER_RATE, 60000), (req, res) => {
     branch: { id: branch.id, code: branch.code, name: branch.name },
     payment: { method: 'qris_static', expiresAt: new Date(Date.now() + PAY_WINDOW_MIN * 60000).toISOString(), claimedAt: null, paidAt: null }
   };
+  if (Object.keys(holds).length) {
+    order.holds = holds;
+    for (const [id, q] of Object.entries(holds)) branch.stock[id] -= q;
+  }
   db.orders.push(order);
   db.save();
   emitOrder(order);
@@ -538,12 +656,18 @@ app.get('/api/orders/:id/events', (req, res) => {
 app.get('/api/admin/status', (req, res) => res.json({ mode: auth.mode() }));
 
 const issue = () => sign({ u: auth.username(), v: auth.version(), exp: Date.now() + 12 * 3600 * 1000 });
+// Tablet dapur dipakai seharian, jadi sesi koki lebih panjang (7 hari). Tetap bisa dicabut kapan saja.
+const issueStaff = st => sign({ u: st.username, i: st.id, k: staff.key(st), v: auth.version(), exp: Date.now() + (st.role === 'cook' ? 7 * 24 : 12) * 3600 * 1000 });
 
-app.post('/api/admin/login', limiter(10, 10 * 60000), (req, res) => {
-  if (auth.mode() === 'setup') return res.status(409).json({ error: 'Akun admin belum dibuat.' });
+app.post('/api/admin/login', limiter(Number(process.env.LOGIN_RATE_PER_10MIN) || 10, 10 * 60000), (req, res) => {
   const { username, password } = req.body || {};
-  if (!auth.verify(String(username || ''), String(password || ''))) return res.status(401).json({ error: 'Username atau password salah.' });
-  res.json({ token: issue() });
+  const u = String(username || '').trim(), pw = String(password || '');
+  if (auth.mode() !== 'setup' && auth.verify(u, pw)) { markLogin({ id: 'root', name: auth.username(), role: 'owner' }); return res.json({ token: issue(), role: 'owner' }); }
+  const st = staff.verify(u, pw);
+  if (st) { markLogin({ id: st.id, name: st.username, role: st.role }); return res.json({ token: issueStaff(st), role: st.role }); }
+  if (auth.mode() === 'setup' && !staff.all().length) return res.status(409).json({ error: 'Akun admin belum dibuat.' });
+  if (u) { audit({ name: u.slice(0, 30), role: '-' }, 'login_gagal', 'Username atau password salah'); db.save(); }
+  res.status(401).json({ error: 'Username atau password salah.' });
 });
 
 // Pembuatan akun pertama: butuh kode setup yang hanya tampil di terminal server
@@ -556,6 +680,106 @@ app.post('/api/admin/setup', limiter(8, 10 * 60000), (req, res) => {
 
 const admin = express.Router();
 admin.use(adminAuth);
+
+admin.get('/me', (req, res) => {
+  const b = db.branches.find(x => x.id === req.user.branch);
+  res.json({ name: req.user.name, restaurant: db.settings.name, role: req.user.role, root: req.user.id === 'root', branch: b ? { id: b.id, name: b.name } : null });
+});
+// Staf mengganti password sendiri. Akun utama memakai /password.
+admin.post('/me/password', limiter(8, 10 * 60000), (req, res) => {
+  const st = req.user.id !== 'root' && staff.find(req.user.id);
+  if (!st) return res.status(400).json({ error: 'Akun utama diganti lewat Pengaturan > Akun admin.' });
+  const err = staff.changeOwn(st, String((req.body || {}).current || ''), (req.body || {}).password);
+  if (err) return res.status(400).json({ error: err });
+  db.save();
+  res.json({ token: issueStaff(st) });
+});
+
+// ---- Riwayat stok (Admin dan Gudang) ----
+admin.get('/stock-log', (req, res) => {
+  const lim = Math.min(200, Math.max(1, Number(req.query.limit) || 50));
+  res.json((db.settings.audit || []).filter(e => e.a.startsWith('stok') && (!req.user.branch || e.b === req.user.branch)).slice(0, lim));
+});
+
+// ---- Pemantauan pengguna (khusus Admin) ----
+const ONLINE_MS = 5 * 60000;
+admin.get('/users', (req, res) => {
+  const now = Date.now(), log = db.settings.audit || [], seen = db.settings.rootSeen || {};
+  const bname = id => (db.branches.find(b => b.id === id) || {}).name || '';
+  const stat = name => {
+    let confirmed = 0, manual = 0, cooked = 0;
+    for (const o of db.orders) {
+      if (o.payment && o.payment.confirmedBy === name) confirmed++;
+      if (o.createdBy === name) manual++;
+      if (o.kitchenBy === name) cooked++;
+    }
+    return { confirmed, manual, cooked, actions: log.filter(e => e.u === name).length };
+  };
+  const rows = [
+    { id: 'root', username: auth.username(), role: 'owner', branch: '', disabled: false, root: true, createdAt: null, lastLogin: seen.lastLogin || null, lastSeen: seen.lastSeen || null },
+    ...staff.all().map(st => staff.pub(st))
+  ].map(u => ({ ...u, branchName: bname(u.branch), online: !u.disabled && !!u.lastSeen && now - Date.parse(u.lastSeen) < ONLINE_MS, stats: stat(u.username) }));
+
+  // Pelanggan: dikelompokkan dari pesanan (nomor HP bila ada, kalau tidak nama). Tamu kasir tanpa HP tidak dihitung.
+  const cm = new Map();
+  for (const o of db.orders) {
+    const phone = (o.customer.phone || '').replace(/\D/g, ''), nm = o.customer.name || '';
+    if (!phone && o.source === 'kasir') continue;
+    const key = phone || 'n:' + nm.toLowerCase();
+    const c = cm.get(key) || { name: nm, phone: o.customer.phone || '', orders: 0, spent: 0, last: o.createdAt, branch: o.branch ? o.branch.name : '' };
+    c.orders++;
+    if (SOLD.includes(o.status)) c.spent += o.total;
+    if (o.createdAt >= c.last) { c.last = o.createdAt; c.name = nm || c.name; c.branch = o.branch ? o.branch.name : c.branch; }
+    cm.set(key, c);
+  }
+  const customers = [...cm.values()].sort((a, b) => (a.last < b.last ? 1 : -1));
+  const day = now - 24 * 3600 * 1000;
+  const byRole = {};
+  for (const u of rows) byRole[u.role] = (byRole[u.role] || 0) + 1;
+  res.json({
+    summary: {
+      users: rows.length, online: rows.filter(u => u.online).length, disabled: rows.filter(u => u.disabled).length, byRole,
+      customers: customers.length, orders24h: db.orders.filter(o => Date.parse(o.createdAt) >= day).length,
+      failedLogins24h: log.filter(e => e.a === 'login_gagal' && Date.parse(e.t) >= day).length
+    },
+    users: rows,
+    customers: customers.slice(0, 100)
+  });
+});
+admin.get('/audit', (req, res) => {
+  const lim = Math.min(300, Math.max(1, Number(req.query.limit) || 100));
+  const u = typeof req.query.user === 'string' ? req.query.user : '';
+  res.json((db.settings.audit || []).filter(e => !u || e.u === u).slice(0, lim));
+});
+
+// ---- Akun staf (khusus pemilik) ----
+admin.get('/staff', (req, res) => res.json(staff.list()));
+admin.post('/staff', limiter(20, 10 * 60000), (req, res) => {
+  const r = staff.create(req.body || {});
+  if (r.error) return res.status(400).json({ error: r.error });
+  audit(req.user, 'akun_buat', `${r.value.username} (${ROLE_LABEL[r.value.role]})`);
+  db.save();
+  res.status(201).json(staff.pub(r.value));
+});
+admin.put('/staff/:id', limiter(40, 10 * 60000), (req, res) => {
+  const st = staff.find(req.params.id);
+  if (!st) return res.status(404).json({ error: 'Akun tidak ditemukan.' });
+  const b = req.body || {};
+  if (st.id === req.user.id && (b.disabled || (b.role && b.role !== st.role))) return res.status(400).json({ error: 'Kamu tidak bisa menonaktifkan atau menurunkan akunmu sendiri.' });
+  const err = staff.update(st, b);
+  if (err) return res.status(400).json({ error: err });
+  audit(req.user, 'akun_ubah', `${st.username}: ${ROLE_LABEL[st.role]}${st.disabled ? ', nonaktif' : ''}${b.password ? ', password direset' : ''}`);
+  db.save();
+  res.json(staff.pub(st));
+});
+admin.delete('/staff/:id', (req, res) => {
+  if (req.params.id === req.user.id) return res.status(400).json({ error: 'Kamu tidak bisa menghapus akunmu sendiri.' });
+  const gone = staff.find(req.params.id);
+  if (!staff.remove(req.params.id)) return res.status(404).json({ error: 'Akun tidak ditemukan.' });
+  audit(req.user, 'akun_hapus', gone.username);
+  db.save();
+  res.json({ ok: true });
+});
 
 admin.post('/password', limiter(8, 10 * 60000), (req, res) => {
   const { current, username, password } = req.body || {};
@@ -577,17 +801,59 @@ function orderStream(req, res) {
 admin.get('/stream', orderStream);
 
 admin.get('/orders', (req, res) => {
-  db.orders.filter(o => o.status === 'pending_payment').forEach(expireIfNeeded);
-  const list = [...db.orders].reverse().slice(0, 300).map(o => ({
+  sweepExpired();
+  const list = db.orders.filter(o => !req.user.branch || (o.branch && o.branch.id === req.user.branch)).reverse().slice(0, 300).map(o => ({
     ...publicOrder(o),
-    phone: o.customer.phone
+    phone: o.customer.phone,
+    confirmedBy: o.payment.confirmedBy || '',
+    source: o.source || 'pelanggan',
+    createdBy: o.createdBy || ''
   }));
   res.json(list);
 });
 
+// Pesanan manual di kasir (pelanggan datang langsung). Tunai langsung lunas; QRIS menunggu konfirmasi seperti biasa.
+admin.post('/orders', limiter(120, 60000), (req, res) => {
+  const body = req.body || {};
+  const branch = req.user.branch ? db.branches.find(b => b.id === req.user.branch) : findBranch(body.branch);
+  if (!branch) return res.status(400).json({ error: 'Pilih cabang untuk pesanan ini.' });
+  const name = str(body.customer && body.customer.name, 60) || 'Tamu';
+  const table = str(body.customer && body.customer.table, 10);
+  const phone = str(body.customer && body.customer.phone, 20);
+  if (phone && !/^[0-9+\-\s]{6,20}$/.test(phone)) return res.status(400).json({ error: 'Nomor HP tidak valid.' });
+  const cash = body.payment === 'cash';
+  if (!cash && !qrisSource()) return res.status(503).json({ error: 'QRIS belum diatur. Pilih bayar tunai atau atur QRIS dulu.' });
+  const r = prepareOrder(body, branch);
+  if (r.error) return res.status(r.status).json({ error: r.error });
+  let received = null, change = 0;
+  if (cash) {
+    received = body.cashReceived === undefined || body.cashReceived === '' ? r.total : Number(body.cashReceived);
+    if (!Number.isInteger(received) || received < 0 || received > 100000000) return res.status(400).json({ error: 'Uang yang diterima tidak valid.' });
+    if (received < r.total) return res.status(400).json({ error: `Uang diterima kurang ${rpFmt(r.total - received)}.` });
+    change = received - r.total;
+  }
+  const now = new Date().toISOString();
+  const order = {
+    id: newOrderId(), createdAt: now, status: cash ? 'paid' : 'pending_payment',
+    items: r.items, subtotal: r.subtotal, taxPercent: db.settings.taxPercent, tax: r.tax, total: r.total,
+    customer: { name, phone, table },
+    branch: { id: branch.id, code: branch.code, name: branch.name },
+    source: 'kasir', createdBy: req.user.name,
+    payment: cash
+      ? { method: 'cash', expiresAt: now, claimedAt: null, paidAt: now, confirmedBy: req.user.name, cashReceived: received, change }
+      : { method: 'qris_static', expiresAt: new Date(Date.now() + PAY_WINDOW_MIN * 60000).toISOString(), claimedAt: null, paidAt: null }
+  };
+  if (Object.keys(r.holds).length) { order.holds = r.holds; for (const [id, q] of Object.entries(r.holds)) branch.stock[id] -= q; }
+  db.orders.push(order);
+  audit(req.user, 'pesan_manual', `#${order.id.slice(-6)} ${cash ? 'tunai' : 'QRIS'} ${rpFmt(order.total)} di ${branch.name}`, branch.id);
+  db.save();
+  emitOrder(order);
+  res.status(201).json({ ...publicOrder(order), change, cashReceived: received });
+});
+
 admin.patch('/orders/:id', (req, res) => {
   const order = db.orders.find(o => o.id === req.params.id);
-  if (!order) return res.status(404).json({ error: 'Pesanan tidak ditemukan.' });
+  if (!order || !inScope(req, order.branch && order.branch.id)) return res.status(404).json({ error: 'Pesanan tidak ditemukan.' });
   const next = req.body && req.body.status;
   const allowed = {
     pending_payment: ['paid', 'cancelled'], // 'paid' = kasir mengonfirmasi uang sudah masuk
@@ -600,8 +866,13 @@ admin.patch('/orders/:id', (req, res) => {
   if (!ORDER_STATUSES.includes(next) || !(allowed[order.status] || []).includes(next)) {
     return res.status(400).json({ error: 'Perubahan status tidak diizinkan.' });
   }
+  if (req.user.role === 'cashier' && !CASHIER_STATUS.includes(next)) return res.status(403).json({ error: 'Langkah ini dikerjakan koki di layar dapur.' });
+  const wasExpired = order.status === 'expired';
+  const was = order.status;
   order.status = next;
-  if (next === 'paid') order.payment.paidAt = new Date().toISOString();
+  if (next === 'paid') { order.payment.paidAt = new Date().toISOString(); order.payment.confirmedBy = req.user.name; if (wasExpired) holdStockAgain(order); }
+  if (next === 'cancelled') releaseStock(order);
+  audit(req.user, next === 'paid' ? 'bayar_konfirmasi' : next === 'cancelled' ? 'pesanan_batal' : 'pesanan_status', `#${order.id.slice(-6)} ${STATUS_TEXT[was] || was} ke ${STATUS_TEXT[next] || next}${next === 'paid' ? ' (' + rpFmt(order.total) + ')' : ''}`, order.branch && order.branch.id);
   db.save();
   emitOrder(order);
   pushStatus(order);
@@ -630,6 +901,10 @@ function readMenuBody(b, partial) {
     out.image = id;
   }
   if (b.available !== undefined) out.available = !!b.available;
+  if (b.dailyStock !== undefined) {
+    if (b.dailyStock === null || b.dailyStock === '') out.dailyStock = null;
+    else { const n = Number(b.dailyStock); if (!Number.isInteger(n) || n < 1 || n > 9999) return { error: 'Stok harian harus bilangan bulat 1 sampai 9.999, atau kosong bila tidak dibatasi.' }; out.dailyStock = n; }
+  }
   if (b.options !== undefined) { const o = cleanOptions(b.options); if (o.error) return { error: o.error }; out.options = o.value; }
   return { value: out };
 }
@@ -638,8 +913,9 @@ admin.get('/menu', (req, res) => res.json(db.menu.map(m => ({ ...m, photo: menuI
 admin.post('/menu', (req, res) => {
   const r = readMenuBody(req.body || {}, false);
   if (r.error) return res.status(400).json({ error: r.error });
-  const item = { id: 'm-' + crypto.randomBytes(4).toString('hex'), desc: '', emoji: '🍽️', available: true, options: [], ...r.value };
+  const item = { id: 'm-' + crypto.randomBytes(4).toString('hex'), desc: '', emoji: '🍽️', available: true, options: [], dailyStock: null, ...r.value };
   db.menu.push(item);
+  audit(req.user, 'menu_tambah', item.name);
   db.save();
   pruneMedia();
   res.status(201).json(item);
@@ -650,6 +926,7 @@ admin.put('/menu/:id', (req, res) => {
   const r = readMenuBody(req.body || {}, true);
   if (r.error) return res.status(400).json({ error: r.error });
   Object.assign(item, r.value);
+  audit(req.user, 'menu_ubah', item.name);
   db.save();
   pruneMedia();
   res.json(item);
@@ -658,7 +935,8 @@ admin.delete('/menu/:id', (req, res) => {
   const i = db.menu.findIndex(m => m.id === req.params.id);
   if (i < 0) return res.status(404).json({ error: 'Menu tidak ditemukan.' });
   const gone = db.menu.splice(i, 1)[0];
-  for (const b of db.branches) b.soldOut = (b.soldOut || []).filter(x => x !== gone.id);
+  audit(req.user, 'menu_hapus', gone.name);
+  for (const b of db.branches) { b.soldOut = (b.soldOut || []).filter(x => x !== gone.id); if (b.stock) delete b.stock[gone.id]; }
   db.save();
   pruneMedia();
   res.json({ ok: true });
@@ -682,13 +960,13 @@ function readBranchBody(b, current) {
 admin.get('/branches', (req, res) => {
   const counts = {};
   for (const o of db.orders) if (o.branch) counts[o.branch.id] = (counts[o.branch.id] || 0) + 1;
-  res.json(db.branches.map(b => ({ ...b, orders: counts[b.id] || 0 })));
+  res.json(db.branches.filter(b => inScope(req, b.id)).map(b => ({ ...b, orders: counts[b.id] || 0 })));
 });
 admin.post('/branches', (req, res) => {
   if (db.branches.length >= 50) return res.status(400).json({ error: 'Maksimal 50 cabang.' });
   const r = readBranchBody(req.body || {}, null);
   if (r.error) return res.status(400).json({ error: r.error });
-  const item = { id: 'b-' + crypto.randomBytes(4).toString('hex'), address: '', hours: '', open: true, soldOut: [], ...r.value };
+  const item = { id: 'b-' + crypto.randomBytes(4).toString('hex'), address: '', hours: '', open: true, soldOut: [], stock: {}, ...r.value };
   db.branches.push(item);
   db.save();
   res.status(201).json(item);
@@ -705,14 +983,47 @@ admin.put('/branches/:id', (req, res) => {
 // Tandai menu habis / tersedia lagi di satu cabang saja.
 admin.put('/branches/:id/stock', (req, res) => {
   const b = db.branches.find(x => x.id === req.params.id);
-  if (!b) return res.status(404).json({ error: 'Cabang tidak ditemukan.' });
+  if (!b || !inScope(req, b.id)) return res.status(404).json({ error: 'Cabang tidak ditemukan.' });
   const mid = str(req.body && req.body.menu, 40);
   if (!db.menu.some(m => m.id === mid)) return res.status(404).json({ error: 'Menu tidak ditemukan.' });
   const set = new Set(b.soldOut || []);
   if (req.body.available === false) set.add(mid); else set.delete(mid);
   b.soldOut = [...set];
+  audit(req.user, 'stok_ketersediaan', `${db.menu.find(m => m.id === mid).name} di ${b.name}: ${req.body.available === false ? 'ditandai habis' : 'tersedia lagi'}`, b.id);
   db.save();
   res.json({ ok: true, soldOut: b.soldOut });
+});
+// Isi sisa porsi satu menu di satu cabang. qty kosong (null) = tidak dibatasi.
+admin.put('/branches/:id/stock-count', (req, res) => {
+  const b = db.branches.find(x => x.id === req.params.id);
+  if (!b || !inScope(req, b.id)) return res.status(404).json({ error: 'Cabang tidak ditemukan.' });
+  const mid = str(req.body && req.body.menu, 40);
+  if (!db.menu.some(m => m.id === mid)) return res.status(404).json({ error: 'Menu tidak ditemukan.' });
+  const q = req.body && req.body.qty;
+  b.stock = b.stock || {};
+  const before = stockOf(b, mid);
+  const showQty = v => v === null ? 'tidak dibatasi' : `${v} porsi`;
+  if (q === null || q === '' || q === undefined) delete b.stock[mid];
+  else {
+    const n = Number(q);
+    if (!Number.isInteger(n) || n < 0 || n > 9999) return res.status(400).json({ error: 'Stok harus bilangan bulat 0 sampai 9.999.' });
+    b.stock[mid] = n;
+    if (n > 0) b.soldOut = (b.soldOut || []).filter(x => x !== mid);
+  }
+  audit(req.user, 'stok_isi', `${db.menu.find(m => m.id === mid).name} di ${b.name}: ${showQty(before)} menjadi ${showQty(stockOf(b, mid))}`, b.id);
+  db.save();
+  res.json({ ok: true, stock: b.stock, soldOut: b.soldOut });
+});
+// Awal hari: isi ulang stok semua menu yang punya stok harian.
+admin.post('/branches/:id/stock-reset', (req, res) => {
+  const b = db.branches.find(x => x.id === req.params.id);
+  if (!b || !inScope(req, b.id)) return res.status(404).json({ error: 'Cabang tidak ditemukan.' });
+  let n = 0;
+  b.stock = b.stock || {};
+  for (const m of db.menu) if (m.dailyStock) { b.stock[m.id] = m.dailyStock; b.soldOut = (b.soldOut || []).filter(x => x !== m.id); n++; }
+  audit(req.user, 'stok_reset', `Stok harian diisi ulang untuk ${n} menu di ${b.name}`, b.id);
+  db.save();
+  res.json({ ok: true, count: n, stock: b.stock, soldOut: b.soldOut });
 });
 admin.delete('/branches/:id', (req, res) => {
   const i = db.branches.findIndex(b => b.id === req.params.id);
@@ -745,7 +1056,7 @@ admin.delete('/qris', (req, res) => {
 
 admin.get('/settings', (req, res) => {
   const q = qrisSource();
-  const { qrisPayload, kitchenPinHash, ...pub } = db.settings;
+  const { qrisPayload, kitchenPinHash, staff: _staff, audit: _audit, rootSeen: _seen, ...pub } = db.settings;
   res.json({ ...pub, kitchenPinSet: !!kitchenPinHash, qrisReady: !!q, qrisIsDefault: !!q && !q.uploaded, qrisDefaultMerchant: DEFAULT_MERCHANT, qrisHasPayload: !!(q && q.payload), qrisDynamic: db.settings.qrisDynamic !== false });
 });
 admin.put('/settings', (req, res) => {
@@ -765,8 +1076,9 @@ admin.put('/settings', (req, res) => {
   if (b.open !== undefined) next.open = !!b.open;
   if (b.qrisDynamic !== undefined) next.qrisDynamic = !!b.qrisDynamic;
   Object.assign(db.settings, next);
+  audit(req.user, 'pengaturan', 'Pengaturan restoran diubah');
   db.save();
-  const { qrisPayload, kitchenPinHash, ...pub } = db.settings;
+  const { qrisPayload, kitchenPinHash, staff: _staff, audit: _audit, rootSeen: _seen, ...pub } = db.settings;
   res.json({ ...pub, kitchenPinSet: !!kitchenPinHash });
 });
 
@@ -795,6 +1107,7 @@ admin.put('/kitchen-pin', (req, res) => {
   if (pin === '') { delete db.settings.kitchenPinHash; db.save(); return res.json({ ok: true, kitchenPinSet: false }); }
   if (!/^\d{4,8}$/.test(pin)) return res.status(400).json({ error: 'PIN dapur harus 4 – 8 angka.' });
   db.settings.kitchenPinHash = pinHash(pin);
+  audit(req.user, 'pin_dapur', 'PIN dapur diganti');
   db.save();
   res.json({ ok: true, kitchenPinSet: true });
 });
@@ -900,19 +1213,23 @@ const kitchenOrder = o => ({
   branch: o.branch ? { code: o.branch.code, name: o.branch.name } : null,
   items: o.items.map(i => ({ qty: i.qty, name: i.name, options: (i.options || []).map(x => x.name), note: i.note || '' }))
 });
-kitchen.get('/info', (req, res) => res.json({ name: db.settings.name, branches: db.branches.map(b => ({ code: b.code, name: b.name })) }));
+const kScope = (req, o) => !req.kuser.branch || (o.branch && o.branch.id === req.kuser.branch);
+kitchen.get('/info', (req, res) => res.json({ name: db.settings.name, user: req.kuser.name, branches: db.branches.filter(b => !req.kuser.branch || b.id === req.kuser.branch).map(b => ({ code: b.code, name: b.name })) }));
 kitchen.get('/orders', (req, res) => {
   const b = req.query.cabang && req.query.cabang !== 'all' ? findBranch(req.query.cabang) : null;
-  const list = db.orders.filter(o => KITCHEN_ACTIVE.includes(o.status) && (!b || (o.branch && o.branch.id === b.id)))
+  const list = db.orders.filter(o => KITCHEN_ACTIVE.includes(o.status) && kScope(req, o) && (!b || (o.branch && o.branch.id === b.id)))
     .map(kitchenOrder).sort((x, y) => Date.parse(x.paidAt) - Date.parse(y.paidAt));
   res.json(list);
 });
 kitchen.patch('/orders/:id', (req, res) => {
   const order = db.orders.find(o => o.id === req.params.id);
-  if (!order) return res.status(404).json({ error: 'Pesanan tidak ditemukan.' });
+  if (!order || !kScope(req, order)) return res.status(404).json({ error: 'Pesanan tidak ditemukan.' });
   const next = req.body && req.body.status;
   if (KITCHEN_NEXT[order.status] !== next) return res.status(400).json({ error: 'Status ini sudah berubah. Layar akan diperbarui.' });
+  const was = order.status;
   order.status = next;
+  order.kitchenBy = req.kuser.name;
+  audit(req.kuser, 'dapur_status', `#${order.id.slice(-6)} ${STATUS_TEXT[was]} ke ${STATUS_TEXT[next]}`, order.branch && order.branch.id);
   db.save();
   emitOrder(order);
   pushStatus(order);
