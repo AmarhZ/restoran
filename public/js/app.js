@@ -31,6 +31,8 @@
   let fav = store.get('ws_fav', []);
   let branch = null; // cabang toko yang dipilih pengunjung
   let lastAdded = null; // id menu yang baru masuk keranjang (untuk animasi)
+  let promo = null; // kode promo yang dipakai: { code, label, discount, sig } dari /api/quote
+  let quoteSeq = 0, quoteTimer = null;
   const view = { cat: 'all', tab: 'all', q: '', sort: 'default' };
 
   async function api(path, opts = {}) {
@@ -211,17 +213,10 @@
     return `<div class="stepper"><button type="button" data-dec="${esc(m.id)}" aria-label="Kurangi ${esc(m.name)}">−</button><span aria-live="polite">${q}</span><button type="button" data-add="${esc(m.id)}" aria-label="Tambah ${esc(m.name)}">+</button></div>`;
   }
 
-  // Menu pertama pada tampilan default dibuat lebih lebar agar susunan tidak seragam
-  function isFeat(m) {
-    if (view.cat !== 'all' || view.tab !== 'all' || view.q.trim() || view.sort !== 'default') return false;
-    const list = visibleMenu();
-    return list.length >= 4 && list[0].id === m.id && m.available;
-  }
-
   function dishHTML(m, o = {}) {
     const q = qtyOf(m.id);
     const isFav = fav.includes(m.id);
-    return `<article class="dish${q ? ' selected' : ''}${m.available ? '' : ' soldout'}${o.enter ? ' in' : ''}${o.pop ? ' pop' : ''}${isFeat(m) ? ' feat' : ''}"${o.enter ? ` style="--i:${Math.min(o.i || 0, 8)}"` : ''} data-id="${esc(m.id)}">
+    return `<article class="dish${q ? ' selected' : ''}${m.available ? '' : ' soldout'}${o.enter ? ' in' : ''}${o.pop ? ' pop' : ''}"${o.enter ? ` style="--i:${Math.min(o.i || 0, 8)}"` : ''} data-id="${esc(m.id)}">
       <div class="dish-img" data-cat="${esc(m.category)}">${pic(m)}<span class="tick" aria-hidden="true">${q ? '✓' : ''}</span></div>
       <h3 class="dish-name">${esc(m.name)}</h3>
       <p class="dish-desc">${esc(m.desc || '')}</p>
@@ -360,8 +355,48 @@
   function totals() {
     const lines = cartLines();
     const subtotal = lines.reduce((a, l) => a + unitPrice(l.m, l.sel) * l.qty, 0);
-    const tax = Math.round((subtotal * config.taxPercent) / 100);
-    return { subtotal, tax, total: subtotal + tax, count: lines.reduce((a, l) => a + l.qty, 0) };
+    // Potongan dihitung server (/api/quote); pajak dihitung dari subtotal setelah potongan, sama seperti di server.
+    const discount = promo ? Math.min(promo.discount, subtotal) : 0;
+    const tax = Math.round(((subtotal - discount) * config.taxPercent) / 100);
+    return { subtotal, discount, tax, total: subtotal - discount + tax, count: lines.reduce((a, l) => a + l.qty, 0) };
+  }
+
+  // ---------- Kode promo ----------
+  const cartSig = () => (branch ? branch.code : '') + '#' + cartLines().map(l => l.k + 'x' + l.qty).join(',');
+  const quoteItems = () => cartLines().map(l => ({ id: l.m.id, qty: l.qty, note: '', sel: l.sel }));
+  function promoMsg(text, bad) {
+    const m = $('#promo-msg');
+    m.textContent = text || ''; m.hidden = !text; m.dataset.kind = bad ? 'bad' : 'ok';
+  }
+  function paintPromo() {
+    const on = !!promo, inp = $('#f-promo'), btn = $('#promo-apply');
+    inp.readOnly = on; btn.textContent = on ? 'Lepas' : 'Pakai'; btn.dataset.state = on ? 'on' : 'off';
+    if (on) inp.value = promo.code;
+  }
+  function clearPromo(msg) {
+    promo = null; quoteSeq++; clearTimeout(quoteTimer);
+    $('#f-promo').value = ''; paintPromo(); promoMsg(msg || ''); renderCart();
+  }
+  // silent: hitung ulang diam-diam karena isi keranjang berubah.
+  async function applyPromo(code, silent) {
+    code = String(code || '').toUpperCase().replace(/\s+/g, '');
+    if (!code) { promoMsg('Masukkan kodenya dulu.', true); return $('#f-promo').focus(); }
+    if (!branch) return promoMsg('Pilih cabang dulu sebelum memakai kode.', true);
+    if (!cartLines().length) return;
+    const seq = ++quoteSeq, sig = cartSig();
+    const btn = $('#promo-apply'); btn.disabled = true;
+    try {
+      const q = await api('/api/quote', { method: 'POST', body: { items: quoteItems(), branch: branch.code, promo: code } });
+      if (seq !== quoteSeq) return;
+      const was = promo ? promo.discount : null;
+      promo = { code: q.promo.code, label: q.promo.label, discount: q.discount, sig };
+      paintPromo();
+      if (!silent || was !== q.discount) promoMsg(`Kode ${q.promo.code} dipakai: hemat ${rp(q.discount)}.`);
+    } catch (e) {
+      if (seq !== quoteSeq) return;
+      promo = null; paintPromo(); promoMsg(e.message, true);
+    } finally { btn.disabled = false; }
+    renderCart();
   }
 
   function renderCart() {
@@ -379,9 +414,12 @@
     const items = $('#cart-items');
     const added = lastAdded; lastAdded = null;
     if (!has) {
+      if (promo) { promo = null; quoteSeq++; $('#f-promo').value = ''; paintPromo(); promoMsg(''); }
+      const re = lastOrder();
       const cats = CATS.filter(c => c.id !== 'all' && menu.some(m => m.category === c.id && m.available));
       items.innerHTML = `<div class="inv-empty">${ART}<strong>Meja ini belum memesan</strong>
         <p>Pilih menu, lalu pesananmu muncul di sini lengkap dengan total bayar.</p>
+        ${re ? `<button type="button" class="btn alt block" data-reorder>Pesan lagi seperti terakhir<small class="re-n"> (${re} menu)</small></button>` : ''}
         <div class="inv-cta">${cats.map(c => `<button type="button" data-goto="${c.id}"><span class="emo-lbl"><span aria-hidden="true">${c.icon}</span>Lihat ${c.label.toLowerCase()}</span><span class="go">${menu.filter(m => m.category === c.id && m.available).length} menu</span></button>`).join('')}</div></div>`;
       return;
     }
@@ -397,11 +435,40 @@
     }).join('');
 
     $('#sum-sub').textContent = rp(t.subtotal);
+    $('#sum-disc-row').hidden = !(t.discount > 0);
+    $('#sum-disc-lbl').textContent = promo ? `Diskon ${promo.code}` : 'Diskon';
+    $('#sum-disc').textContent = '-' + rp(t.discount);
     $('#sum-tax-row').hidden = !(config.taxPercent > 0);
     $('#sum-tax-lbl').textContent = `Pajak ${config.taxPercent}%`;
     $('#sum-tax').textContent = rp(t.tax);
     $('#sum-total').textContent = rp(t.total);
     $('#pay-btn').textContent = `Pesan sekarang · ${rp(t.total)}`;
+    // Isi keranjang berubah: hitung ulang potongan di server (ditunda sebentar agar tidak berondong).
+    if (promo && promo.sig !== cartSig()) { clearTimeout(quoteTimer); const c = promo.code; quoteTimer = setTimeout(() => applyPromo(c, true), 250); }
+  }
+
+  // ---------- Pesan ulang ----------
+  // Jumlah menu dari pesanan terakhir yang masih bisa dipesan sekarang (0 bila tidak ada).
+  function lastOrder() {
+    const r = WSAssist.loadReorder();
+    return r ? r.items.filter(it => { const m = menuById(it.id); return m && m.available && selValid(m, it.sel || {}); }).length : 0;
+  }
+  function reorder() {
+    const r = WSAssist.loadReorder();
+    if (!r) return toast('Belum ada pesanan sebelumnya di perangkat ini.', 'bad');
+    let added = 0, skipped = 0;
+    for (const it of r.items) {
+      const m = menuById(it.id), sel = it.sel || {};
+      if (!m || !m.available || !selValid(m, sel)) { skipped++; continue; }
+      const cur = cart.find(x => x.k === lineKey(it.id, sel));
+      const before = cur ? cur.qty : 0;
+      setLine(it.id, sel, before + it.qty, it.note);
+      const now = cart.find(x => x.k === lineKey(it.id, sel));
+      if (now && now.qty > before) added++; else skipped++;
+    }
+    if (!added) return toast('Menu dari pesanan terakhir sedang habis semua.', 'bad');
+    toast(`${added} menu masuk ke pesanan${skipped ? `, ${skipped} tidak tersedia lagi` : ''}. Periksa lagi sebelum memesan.`);
+    if (mq.matches) openCart();
   }
 
   // Di layar kecil panel pesanan berupa laci geser
@@ -448,15 +515,18 @@
         body: {
           items: lines.map(l => ({ id: l.m.id, qty: l.qty, note: l.note || '', sel: l.sel })),
           customer: { name, phone: $('#f-phone').value.trim(), table: $('#f-table').value.trim() },
-          branch: branch.code
+          branch: branch.code,
+          promo: promo ? promo.code : ''
         }
       });
+      WSAssist.saveReorder(order);
       cart = []; saveCart();
       store.set('ws_name', { name, phone: $('#f-phone').value.trim(), table: $('#f-table').value.trim() });
       store.set('ws_last', order.id);
       window.location.href = '/bayar.html?o=' + encodeURIComponent(order.id);
     } catch (err) {
       setGeoNotice(err.message, 'bad');
+      if (promo) applyPromo(promo.code, true); // kode mungkin sudah habis kuota atau berakhir
       loadMenu(); // stok mungkin berubah: perbarui sisa porsi
     } finally {
       btn.disabled = !config.payment.ready;
@@ -478,6 +548,7 @@
     else if (dec) { const id = dec.dataset.dec; setQty(id, qtyOf(id) - 1); }
     else if (fv) toggleFav(fv.dataset.fav);
 
+    if (e.target.closest('[data-reorder]')) reorder();
     const go = e.target.closest('[data-goto]');
     if (go) {
       view.cat = go.dataset.goto; view.tab = 'all';
@@ -520,6 +591,18 @@
   $('#close-cart').addEventListener('click', () => closeCart());
   $('#scrim').addEventListener('click', () => closeCart());
   $('#checkout').addEventListener('submit', checkout);
+  $('#promo-apply').addEventListener('click', () => (promo ? clearPromo() : applyPromo($('#f-promo').value)));
+  $('#f-promo').addEventListener('keydown', e => { if (e.key === 'Enter') { e.preventDefault(); if (!promo) applyPromo(e.target.value); } });
+  $('#f-promo').addEventListener('input', e => { e.target.value = e.target.value.toUpperCase().replace(/\s+/g, ''); promoMsg(''); });
+  // Panggil staf dari halaman menu (pelanggan yang belum memesan, atau butuh bantuan lain)
+  $('#call-open').addEventListener('click', () => {
+    if (!branch) { toast('Pilih cabang dulu.', 'bad'); if (config.branches.length > 1) openBranchDialog(); return; }
+    if (!branchOpen(branch)) return toast(`${branch.name} sedang tutup.`, 'bad');
+    const body = $('#cd-body'); body.innerHTML = '';
+    WSAssist.mountCall(body, { branch: branch.code, table: $('#f-table').value.trim(), toast: (m, bad) => toast(m, bad ? 'bad' : '') });
+    const d = $('#call-dialog'); if (!d.open) { d.showModal(); $('#cd-title').focus(); }
+  });
+  $('#cd-close').addEventListener('click', () => $('#call-dialog').close());
   $('#opt-form').addEventListener('submit', submitOpt);
   $('#od-close').addEventListener('click', () => $('#opt-dialog').close());
   $('#od-inc').addEventListener('click', () => { opt.qty = Math.min(20, opt.qty + 1, Number.isInteger(opt.m.left) ? Math.max(1, opt.m.left - qtyOf(opt.m.id)) : 20); updateOpt(); });
@@ -595,13 +678,14 @@
     const qs = new URLSearchParams(location.search);
     const fromUrl = qs.get('cabang');
     const meja = (qs.get('meja') || '').replace(/[^\w .-]/g, '').slice(0, 10);
+    const again = qs.get('ulang') === '1';
     if (meja) { try { sessionStorage.setItem('ws_meja', meja); } catch { /* abaikan */ } }
     const want = (fromUrl || '').toLowerCase() || store.get('ws_branch', '');
     let known = !!config.branches.find(b => b.code === want);
     if (known) branch = config.branches.find(b => b.code === want);
     else if (config.branches.length === 1) { branch = config.branches[0]; known = true; }
     if (branch) store.set('ws_branch', branch.code);
-    if ((fromUrl || meja) && history.replaceState) history.replaceState(null, '', location.pathname + location.hash);
+    if ((fromUrl || meja || again) && history.replaceState) history.replaceState(null, '', location.pathname + location.hash);
     applyTable();
     try { await loadMenu(); } catch (e) {
       $('#menu-root').innerHTML = `<div class="cards-empty">${ART}<strong>Menu gagal dimuat</strong><span>Periksa koneksi internetmu, lalu muat ulang halaman.</span><button class="btn alt" style="margin-top:14px" type="button" onclick="location.reload()">Muat ulang</button></div>`;
@@ -609,5 +693,6 @@
     }
     renderConfig(); renderCats(); renderMenu(); renderCart(); watchSections(); watchReveal(); syncInvoiceHidden();
     if (!branch && config.branches.length > 1) openBranchDialog();
+    else if (again) reorder();
   })();
 })();

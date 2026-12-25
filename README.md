@@ -146,6 +146,20 @@ Harga dan stok tetap dihitung dan diperiksa di server, sama seperti pesanan pela
 - **Pelanggan**: dikelompokkan dari pesanan (nomor HP bila ada, kalau tidak nama): jumlah pesanan, total belanja, pesanan terakhir. Tamu kasir tanpa nomor HP tidak dihitung. Pelanggan tidak punya akun, jadi ini hanya rekap pesanan.
 - Percobaan masuk yang gagal dicatat dan dihitung 24 jam terakhir. Batasnya 10 percobaan per 10 menit per IP (`LOGIN_RATE_PER_10MIN`).
 
+## Fitur operasional harian
+
+Dipelajari dari sistem pesan QR dan kasir yang umum dipakai (ChowNow, Toast, Majoo, Moka, iSeller, Pawoon, Olsera). Semuanya di dalam aplikasi yang sama, tanpa dependensi baru.
+
+- **Nomor antrean dan estimasi waktu siap.** Tiap pesanan mendapat nomor antrean per cabang, dimulai dari 1 setiap hari. Perkiraan siap = waktu dasar + tambahan untuk tiap pesanan yang dibayar lebih dulu di cabang yang sama. Angkanya diatur di Pengaturan > Antrean dan meja (`prepMinutes`, `prepPerOrder`). Tampil di halaman status pelanggan dan kartu pesanan admin.
+- **Panggil pelayan, minta tagihan, butuh bantuan.** Tombol di halaman status (setelah dibayar) dan di header halaman menu. Satu jenis panggilan per meja hanya tercatat sekali sampai staf menekan Selesai. Kasir dan admin melihatnya sebagai banner di tab Pesanan (bunyi bila "Bunyi pesanan baru" menyala) dan di tab Meja. Kasir hanya melihat panggilan cabangnya.
+- **Kode promo.** Admin membuat kode di tab Promo: persen (dengan batas potongan) atau nominal, belanja minimal, kuota, tanggal berakhir, dan boleh khusus satu cabang. Pelanggan memasukkannya di keranjang, kasir di pesan manual. Potongan dan pajak (dihitung setelah potongan) selalu dihitung ulang di server. Kuota kembali bila pesanan dibatalkan atau kedaluwarsa. Laporan dan CSV memuat total diskon dan kode yang dipakai.
+- **Denah meja.** Tab Meja menampilkan status tiap meja (kosong, belum bayar, dimasak, siap diantar, memanggil) dari pesanan yang sedang berjalan. Dari sini kasir bisa menandai "Sudah diantar" atau membuka pesan manual dengan nomor meja terisi. Jumlah meja diatur di Pengaturan.
+- **Shift kasir (buka dan tutup kasir).** Kasir mengisi modal awal laci saat membuka shift. Sistem menjumlahkan penjualan tunai dan QRIS sejak shift dibuka. Saat tutup, kasir mengisi uang yang dihitung dan selisihnya tercatat (pas, lebih, atau kurang). Satu shift terbuka per cabang, riwayat tersimpan dan ikut cadangan.
+- **Pesan lagi.** Setelah memesan, item terakhir tersimpan di perangkat pelanggan. Tombol "Pesan lagi seperti terakhir" di keranjang kosong dan "Pesan lagi yang sama" di halaman status memasukkannya ke keranjang, memeriksa ulang ketersediaan dan pilihan menu.
+- **Struk lewat WhatsApp.** Tombol di halaman status pelanggan membuka WhatsApp dengan struk siap kirim. Di kartu pesanan admin, struk langsung ke nomor HP pelanggan bila ada (08xx diubah ke 628xx). Tanpa layanan pihak ketiga.
+
+Data baru (promo, panggilan, shift) disimpan di `settings` sehingga ikut cadangan dan pemulihan.
+
 ## Laporan, CSV, dan tiket dapur
 
 - Tab **Laporan**: pendapatan, jumlah pesanan, rata-rata, grafik harian, perbandingan cabang, dan menu terlaris
@@ -207,9 +221,9 @@ sudah berubah sendiri.
 
 ## Tes otomatis
 
-`npm test` menjalankan 65 tes (Node bawaan, tanpa dependensi): QRIS dinamis, harga dan validasi opsi menu, stok per cabang,
+`npm test` menjalankan 82 tes (Node bawaan, tanpa dependensi): QRIS dinamis, harga dan validasi opsi menu, stok per cabang,
 alur status, laporan dan CSV, SSE, penyimpanan (SQLite dan JSON, pindahan db.json, restart), cadangan dan pemulihan,
-batas izin layar dapur, peran admin, kasir, gudang, dan koki (izin, cabang, pencabutan sesi, pesan manual, log aktivitas, pemantauan pengguna), stok per menu (menahan, mengembalikan, kedaluwarsa), dan notifikasi push (tanda tangan VAPID, penolakan endpoint asing, penghapusan langganan). Tiap tes memakai server dan folder data sementara. Batas pesanan per menit bisa diatur
+batas izin layar dapur, peran admin, kasir, gudang, dan koki (izin, cabang, pencabutan sesi, pesan manual, log aktivitas, pemantauan pengguna), stok per menu (menahan, mengembalikan, kedaluwarsa), notifikasi push (tanda tangan VAPID, penolakan endpoint asing, penghapusan langganan), serta kode promo, nomor antrean dan estimasi, panggilan pelayan, dan shift kasir. Tiap tes memakai server dan folder data sementara. Batas pesanan per menit bisa diatur
 lewat `ORDER_RATE_PER_MIN` (bawaan 10 per IP).
 
 ## Foto menu

@@ -7,9 +7,9 @@
   <meta name="description" content="Pesan makanan, minuman, dan snack langsung dari ponselmu. Bayar dengan QRIS.">
   <link rel="preconnect" href="https://fonts.googleapis.com">
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
-  <link href="https://fonts.googleapis.com/css2?family=Cormorant+Garamond:ital,wght@0,600;0,700;1,600;1,700&family=DM+Sans:wght@500;600;700;800&display=swap" rel="stylesheet">
+  <link href="https://fonts.googleapis.com/css2?family=Outfit:wght@400;500;600;700&display=swap" rel="stylesheet">
   <link rel="manifest" href="/manifest.webmanifest">
-  <meta name="theme-color" content="#2c365a">
+  <meta name="theme-color" content="#12151c">
   <meta name="apple-mobile-web-app-capable" content="yes">
   <meta name="mobile-web-app-capable" content="yes">
   <meta name="apple-mobile-web-app-title" content="Warung Senja">
@@ -18,6 +18,8 @@
   <link rel="stylesheet" href="/css/site.css">
   <link rel="stylesheet" href="/css/shell.css">
   <link rel="stylesheet" href="/css/bold.css">
+  <link rel="stylesheet" href="/css/bento.css">
+  <script src="/js/theme.js"></script>
 </head>
 <body>
   <div class="page">
@@ -31,6 +33,8 @@
           <a href="#" id="nav-order" hidden>Pesanan saya</a>
         </nav>
         <button class="cart-top" id="open-cart" type="button" aria-haspopup="dialog">Pesanan <span class="count" id="cart-count">0</span></button>
+        <button class="theme-btn" type="button" data-theme-toggle></button>
+        <button class="help-chip" id="call-open" type="button" aria-haspopup="dialog">Panggil pelayan</button>
         <button class="loc-chip" id="branch-chip" type="button" aria-haspopup="dialog" data-state="idle"><i aria-hidden="true"></i><span id="branch-chip-txt">Pilih cabang</span></button>
       </header>
 
@@ -130,9 +134,19 @@
             </label>
           </div>
 
+          <div class="promo" id="promo-box">
+            <label class="field" for="f-promo"><span>Kode promo (opsional)</span></label>
+            <div class="promo-row">
+              <input id="f-promo" type="text" maxlength="20" autocomplete="off" autocapitalize="characters" spellcheck="false" placeholder="Masukkan kode">
+              <button class="btn alt" id="promo-apply" type="button">Pakai</button>
+            </div>
+            <p class="promo-msg" id="promo-msg" role="status" hidden></p>
+          </div>
+
           <div class="summary">
             <h3>Ringkasan pembayaran</h3>
             <div class="sum"><span>Subtotal</span><span id="sum-sub">Rp0</span></div>
+            <div class="sum disc" id="sum-disc-row" hidden><span id="sum-disc-lbl">Diskon</span><span id="sum-disc">-Rp0</span></div>
             <div class="sum" id="sum-tax-row"><span id="sum-tax-lbl">Pajak</span><span id="sum-tax">Rp0</span></div>
             <div class="sum total"><span>Total pembayaran</span><span id="sum-total">Rp0</span></div>
 
@@ -173,6 +187,13 @@
     </form>
   </dialog>
 
+  <dialog id="call-dialog" class="bdlg" aria-labelledby="cd-title">
+    <h2 id="cd-title" tabindex="-1">Panggil staf</h2>
+    <p class="bd-sub" id="cd-sub">Duduk di meja? Tekan tombol, staf datang ke mejamu.</p>
+    <div id="cd-body"></div>
+    <button class="btn alt" id="cd-close" type="button" style="margin-top:12px">Tutup</button>
+  </dialog>
+
   <dialog id="install-dialog" class="bdlg" aria-labelledby="id-title">
     <h2 id="id-title">Pasang di layar utama</h2>
     <p class="bd-sub">Di iPhone atau iPad, buka halaman ini di Safari lalu:</p>
@@ -187,6 +208,7 @@
   <div class="toast" id="toast" role="status" aria-live="polite"></div>
 
   <script src="/js/pwa.js"></script>
+  <script src="/js/assist.js"></script>
   <script src="/js/app.js"></script>
 </body>
 </html>

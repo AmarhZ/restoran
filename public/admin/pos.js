@@ -6,6 +6,7 @@
   const CATS = [['all', 'Semua'], ['makanan', 'Makanan'], ['minuman', 'Minuman'], ['snack', 'Snack']];
 
   let ready = false, menu = [], cat = 'all', q = '', cart = [], branch = null, taxPercent = 0, pay = 'cash', busy = false;
+  let promo = null, quoteSeq = 0, quoteTimer = null; // kode promo: { code, discount, sig } dari /api/quote
   let optM = null;
 
   const lineKey = (id, sel) => id + '|' + Object.entries(sel || {}).flatMap(([g, ids]) => ids.map(c => g + ':' + c)).sort().join(',');
@@ -13,8 +14,30 @@
   const unit = (m, sel) => m.price + picked(m, sel).reduce((a, x) => a + (x.c.price || 0), 0);
   const qtyOf = id => cart.filter(l => l.m.id === id).reduce((a, l) => a + l.qty, 0);
   const sub = () => cart.reduce((a, l) => a + unit(l.m, l.sel) * l.qty, 0);
-  const tax = () => Math.round(sub() * taxPercent / 100);
-  const total = () => sub() + tax();
+  const disc = () => (promo ? Math.min(promo.discount, sub()) : 0);
+  const tax = () => Math.round((sub() - disc()) * taxPercent / 100);
+  const total = () => sub() - disc() + tax();
+  const sig = () => branch + '#' + cart.map(l => l.key + 'x' + l.qty).join(',');
+  function promoMsg(text, bad) { const m = $('#pos-promo-msg'); m.textContent = text || ''; m.hidden = !text; m.dataset.kind = bad ? 'bad' : 'ok'; }
+  function paintPromo() { const on = !!promo; $('#pos-promo').readOnly = on; $('#pos-promo-apply').textContent = on ? 'Lepas' : 'Pakai'; if (on) $('#pos-promo').value = promo.code; }
+  function dropPromo(msg) { promo = null; quoteSeq++; clearTimeout(quoteTimer); $('#pos-promo').value = ''; paintPromo(); promoMsg(msg || ''); renderCart(); }
+  async function applyPromo(code, silent) {
+    code = String(code || '').toUpperCase().replace(/\s+/g, '');
+    if (!code) { promoMsg('Masukkan kodenya dulu.', true); return; }
+    if (!cart.length) { promoMsg('Pilih menu dulu.', true); return; }
+    const seq = ++quoteSeq, s = sig(), btn = $('#pos-promo-apply'); btn.disabled = true;
+    try {
+      const r = await fetch('/api/quote', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ branch, promo: code, items: cart.map(l => ({ id: l.m.id, qty: l.qty, note: '', sel: l.sel })) }) });
+      const d = await r.json().catch(() => ({}));
+      if (seq !== quoteSeq) return;
+      if (!r.ok) throw new Error(d.error || 'Kode tidak bisa dipakai.');
+      const was = promo ? promo.discount : null;
+      promo = { code: d.promo.code, discount: d.discount, sig: s }; paintPromo();
+      if (!silent || was !== d.discount) promoMsg(`Kode ${d.promo.code} dipakai: hemat ${rp(d.discount)}.`);
+    } catch (e) { if (seq !== quoteSeq) return; promo = null; paintPromo(); promoMsg(e.message, true); }
+    finally { btn.disabled = false; }
+    renderCart();
+  }
 
   function err(msg) { const e = $('#pos-err'); e.textContent = msg || ''; e.hidden = !msg; }
 
@@ -66,8 +89,10 @@
         <span class="pos-price">${rp(unit(l.m, l.sel) * l.qty)}</span>
       </div>`;
     }).join('') : '<p class="muted">Pilih menu di sebelah kiri.</p>';
-    $('#pos-sum').innerHTML = `<div><dt>Subtotal</dt><dd>${rp(sub())}</dd></div>${taxPercent ? `<div><dt>Pajak ${taxPercent}%</dt><dd>${rp(tax())}</dd></div>` : ''}<div class="t"><dt>Total</dt><dd>${rp(total())}</dd></div>`;
+    if (!cart.length && promo) { promo = null; quoteSeq++; $('#pos-promo').value = ''; paintPromo(); promoMsg(''); }
+    $('#pos-sum').innerHTML = `<div><dt>Subtotal</dt><dd>${rp(sub())}</dd></div>${disc() > 0 ? `<div class="disc"><dt>Diskon ${esc(promo.code)}</dt><dd>-${rp(disc())}</dd></div>` : ''}${taxPercent ? `<div><dt>Pajak ${taxPercent}%</dt><dd>${rp(tax())}</dd></div>` : ''}<div class="t"><dt>Total</dt><dd>${rp(total())}</dd></div>`;
     renderPay();
+    if (promo && promo.sig !== sig()) { clearTimeout(quoteTimer); const c = promo.code; quoteTimer = setTimeout(() => applyPromo(c, true), 250); }
   }
   function renderPay() {
     const t = total(), cash = pay === 'cash';
@@ -140,10 +165,14 @@
   $$('input[name="pos-pay"]').forEach(r => r.addEventListener('change', () => { pay = r.value; renderPay(); }));
   $('#pos-received').addEventListener('input', renderPay);
   $('#pos-quick').addEventListener('click', e => { const b = e.target.closest('[data-quick]'); if (b) { $('#pos-received').value = b.dataset.quick; renderPay(); } });
-  $('#pos-branch').addEventListener('change', e => { branch = e.target.value; cart = []; load(); });
+  $('#pos-branch').addEventListener('change', e => { branch = e.target.value; cart = []; dropPromo(); load(); });
+  $('#pos-promo-apply').addEventListener('click', () => (promo ? dropPromo() : applyPromo($('#pos-promo').value)));
+  $('#pos-promo').addEventListener('keydown', e => { if (e.key === 'Enter') { e.preventDefault(); if (!promo) applyPromo(e.target.value); } });
+  $('#pos-promo').addEventListener('input', e => { e.target.value = e.target.value.toUpperCase().replace(/\s+/g, ''); promoMsg(''); });
 
   function reset() {
     cart = []; $('#pos-name').value = $('#pos-table').value = $('#pos-received').value = ''; err('');
+    promo = null; quoteSeq++; $('#pos-promo').value = ''; paintPromo(); promoMsg('');
     render();
   }
   $('#pos-submit').addEventListener('click', async () => {
@@ -154,7 +183,7 @@
       const o = await API('/orders', {
         method: 'POST',
         body: {
-          branch, payment: pay, ...(cash && raw !== '' ? { cashReceived: Number(raw) } : {}),
+          branch, payment: pay, promo: promo ? promo.code : '', ...(cash && raw !== '' ? { cashReceived: Number(raw) } : {}),
           customer: { name: $('#pos-name').value.trim(), table: $('#pos-table').value.trim() },
           items: cart.map(l => ({ id: l.m.id, qty: l.qty, note: l.note, sel: l.sel }))
         }

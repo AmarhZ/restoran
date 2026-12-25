@@ -7,18 +7,21 @@
   <meta name="robots" content="noindex">
   <link rel="preconnect" href="https://fonts.googleapis.com">
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
-  <link href="https://fonts.googleapis.com/css2?family=Cormorant+Garamond:ital,wght@0,600;0,700;1,600;1,700&family=DM+Sans:wght@500;600;700;800&display=swap" rel="stylesheet">
+  <link href="https://fonts.googleapis.com/css2?family=Outfit:wght@400;500;600;700&display=swap" rel="stylesheet">
   <link rel="manifest" href="/manifest.webmanifest">
-  <meta name="theme-color" content="#2c365a">
+  <meta name="theme-color" content="#12151c">
   <link rel="apple-touch-icon" href="/img/apple-touch-icon.png">
   <link rel="stylesheet" href="/css/site.css">
   <link rel="stylesheet" href="/css/bold.css">
+  <link rel="stylesheet" href="/css/bento.css">
+  <script src="/js/theme.js"></script>
 </head>
 <body>
   <header class="site-header">
     <div class="wrap">
       <a class="brand" href="/"><span class="mark" aria-hidden="true"></span><span id="brand-name">Warung Senja</span></a>
       <a class="nav" style="text-decoration:none;font-weight:700" href="/#menu">Kembali ke menu</a>
+      <button class="theme-btn" type="button" data-theme-toggle></button>
     </div>
   </header>
 
@@ -28,6 +31,7 @@
 
   <div class="toast" id="toast" role="status" aria-live="polite"></div>
   <script src="/js/pwa.js"></script>
+  <script src="/js/assist.js"></script>
   <script src="/js/bayar.js"></script>
 </body>
 </html>

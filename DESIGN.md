@@ -1,3 +1,20 @@
+# Arah desain saat ini: Gelap premium, tata letak bento
+
+Dipilih dari tiga alternatif (A kartu aplikatif, B editorial minimalis, C gelap bento).
+
+- Warna: latar #12151c, permukaan #1d2230 dan #262c3d, teks #f1eee8, teks sekunder #a9b0bf, aksen amber #f2b84b (teks di atas amber #1b1405).
+- Font: Outfit untuk semua halaman (400 sampai 700).
+- Bentuk (penghalusan profesional): sudut 10 untuk tombol dan gambar, 14 untuk kartu, 16 untuk panel dan dialog. Tanpa kartu menu unggulan dan tanpa sorotan dekoratif (garis atas amber, cincin pada menu terpilih, angka beraksen amber, kartu statistik amber). Amber hanya untuk tombol aksi dan penanda status; pilihan aktif (kategori, tab, navigasi) memakai warna netral yang dibalik.
+- Tipografi: judul bobot 600 sampai 650 dengan tracking rapat sedikit, hero lebih kecil (maks 3rem), angka harga dan total memakai angka sejajar (`tabular-nums`).
+- Sisa gaya lama dibuang: tepi 3px, tombol timbul, garis putus-putus. Fokus keyboard seragam (outline amber 2px), satu bayangan (`--shadow-1`).
+- Halaman status pesanan: isi utama (status, antrean, estimasi) di kiri, rincian di kanan, semuanya kartu; di ponsel berurutan.
+- Admin: judul panel 1.2rem, kartu statistik seragam (hanya `stat.hot` yang amber), status meja memakai garis atas berwarna (kuning belum bayar, biru dimasak, hijau siap, merah memanggil).
+- Berkas: `public/css/bento.css` (pelanggan), `public/admin/bento.css` (admin, kasir, gudang), `public/admin/dapur-bento.css` (koki). Semuanya dimuat paling akhir dan menimpa token warna lama, jadi tema lama bisa dikembalikan dengan melepas tautannya.
+- Mode terang: otomatis mengikuti pengaturan perangkat, atau dipilih lewat tombol tema (disimpan di peramban, `js/theme.js`). Latar #f4f5f8, permukaan putih, teks #161a24, aksen teks amber tua #8a5a00. Layar dapur tetap gelap.
+- Aturan yang tetap berlaku: tanpa emoji sebagai ikon, tanpa tanda pisah em dash, area ketuk 44px, kode QR tetap di atas latar putih.
+
+---- Catatan desain sebelumnya (krem dan biru laut) ----
+
 # Arah desain Warung Senja
 
 Catatan ini mengikuti aturan anti-slop (R-37: arah desain tertulis, R-31: satu alasan per keputusan).

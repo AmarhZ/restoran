@@ -217,17 +217,20 @@
         <div class="order-top">
           <div>
             <div class="order-code">${esc(o.id.slice(-6))}</div>
-            <div class="order-meta">${esc(o.customer.name)}${o.customer.table ? ` · Meja ${esc(o.customer.table)}` : ''}${o.phone ? ` · ${esc(o.phone)}` : ''}</div>
+            <div class="order-meta">${o.no ? `<strong>Antrean ${o.no}</strong> · ` : ''}${esc(o.customer.name)}${o.customer.table ? ` · Meja ${esc(o.customer.table)}` : ''}${o.phone ? ` · ${esc(o.phone)}` : ''}</div>
             <div class="order-meta">${o.branch ? `<strong>${esc(o.branch.name)}</strong> · ` : ''}${esc(timeFmt(o.createdAt))} · ${o.payment.method === 'cash' ? 'Tunai' : 'QRIS'}${o.source === 'kasir' ? ` · manual oleh ${esc(o.createdBy)}` : ''}${o.confirmedBy && o.confirmedBy !== o.createdBy ? ` · dikonfirmasi ${esc(o.confirmedBy)}` : ''}</div>
           </div>
           <span class="pill ${esc(o.status)}">${esc(STATUS_LABEL[o.status] || o.status)}</span>
         </div>
         ${claimed ? `<div class="notice info" style="margin:10px 0 0">Pelanggan mengaku sudah bayar pukul ${esc(new Date(o.payment.claimedAt).toLocaleTimeString('id-ID', { hour: '2-digit', minute: '2-digit' }))}. Cek mutasi atau notifikasi QRIS dulu, lalu konfirmasi.</div>` : ''}
         <ul>${o.items.map(i => `<li><span>${i.qty}× ${esc(i.name)}${i.options && i.options.length ? `<small>${esc(i.options.map(x => x.name).join(', '))}</small>` : ''}${i.note ? `<small>Catatan: ${esc(i.note)}</small>` : ''}</span><span>${rp(i.price * i.qty)}</span></li>`).join('')}</ul>
+        ${o.discount > 0 ? `<div class="order-disc"><span>Diskon ${esc(o.promo)}</span><span>-${rp(o.discount)}</span></div>` : ''}
+        ${o.eta && o.status !== 'ready' ? `<div class="order-eta">Estimasi siap ${o.eta.minutes} menit${o.eta.ahead ? `, ${o.eta.ahead} antrean di depan` : ''}</div>` : ''}
         <div class="order-total"><span>Total</span><span>${rp(o.total)}</span></div>
         <div class="order-actions">
           ${next ? `<button class="btn primary small" data-adv="${esc(o.id)}" data-to="${next.to}">${next.label}</button>` : ''}
           ${PRINTABLE.includes(o.status) ? `<button class="btn small" data-print="${esc(o.id)}">Cetak tiket dapur</button>` : ''}
+          ${PRINTABLE.includes(o.status) ? `<a class="btn small" target="_blank" rel="noopener" href="${esc(WSAssist.waLink(o.phone, WSAssist.receiptText(o, me.restaurant)))}">${WSAssist.waNumber(o.phone) ? 'Kirim struk ke WhatsApp' : 'Bagikan struk'}</a>` : ''}
           ${CAN_CANCEL.includes(o.status) ? `<button class="btn danger small" data-cancel="${esc(o.id)}">Batalkan</button>` : ''}
         </div>
       </article>`;
@@ -253,6 +256,7 @@
         knownClaims = claims;
       }
       renderOrders();
+      window.dispatchEvent(new CustomEvent('admin:orders', { detail: orders }));
     } catch (e) { if (initial) toast(e.message, true); }
     clearTimeout(pollTimer);
     pollTimer = setTimeout(loadOrders, live ? 30000 : 7000);
@@ -675,6 +679,7 @@
     $('#s-open').checked = s.open;
     $('#s-name-in').value = s.name; $('#s-tagline').value = s.tagline || '';
     $('#s-tax').value = s.taxPercent;
+    $('#s-prep').value = s.prepMinutes; $('#s-prep-per').value = s.prepPerOrder; $('#s-tables').value = s.tableCount;
     $('#s-name').textContent = s.name;
     document.title = `Admin | ${s.name}`;
     $('#s-merchant').value = s.qrisMerchant || '';
@@ -691,6 +696,7 @@
           open: $('#s-open').checked,
           name: $('#s-name-in').value, tagline: $('#s-tagline').value,
           taxPercent: Number($('#s-tax').value),
+          prepMinutes: Number($('#s-prep').value), prepPerOrder: Number($('#s-prep-per').value), tableCount: Number($('#s-tables').value),
           qrisMerchant: $('#s-merchant').value, qrisDynamic: $('#s-dynamic').checked
         }
       });
@@ -817,7 +823,7 @@
     try {
       const r = await API('/report?' + rq());
       const t = r.totals;
-      $('#r-stats').innerHTML = `<div class="stat"><b>${rp(t.revenue)}</b><span>Pendapatan</span></div><div class="stat"><b>${t.orders}</b><span>Pesanan dibayar</span></div><div class="stat"><b>${rp(t.avg)}</b><span>Rata-rata per pesanan</span></div><div class="stat"><b>${t.cancelled}</b><span>Batal / kedaluwarsa</span></div>`;
+      $('#r-stats').innerHTML = `<div class="stat"><b>${rp(t.revenue)}</b><span>Pendapatan</span></div><div class="stat"><b>${t.orders}</b><span>Pesanan dibayar</span></div><div class="stat"><b>${rp(t.avg)}</b><span>Rata-rata per pesanan</span></div><div class="stat"><b>${t.cancelled}</b><span>Batal / kedaluwarsa</span></div>${t.discount > 0 ? `<div class="stat"><b>${rp(t.discount)}</b><span>Diskon dari kode promo</span></div>` : ''}`;
       const max = Math.max(1, ...r.byDay.map(d => d.revenue));
       $('#r-days').innerHTML = r.byDay.length > 62 ? '<p class="muted">Rentang terlalu panjang untuk grafik harian. Pakai ekspor CSV.</p>' : r.byDay.map(d => `<div class="bar${d.revenue ? '' : ' zero'}" title="${esc(d.date)}: ${rp(d.revenue)} (${d.orders} pesanan)"><i style="height:${Math.max(2, Math.round(d.revenue / max * 100))}%"></i><span>${esc(d.date.slice(8))}</span></div>`).join('');
       $('#r-branches').innerHTML = r.byBranch.length ? `<table class="rtbl"><thead><tr><th>Cabang</th><th class="r">Pesanan</th><th class="r">Pendapatan</th></tr></thead><tbody>${r.byBranch.map(b => `<tr><td>${esc(b.name)}</td><td class="r">${b.orders}</td><td class="r">${rp(b.revenue)}</td></tr>`).join('')}</tbody></table>` : '<p class="muted">Belum ada penjualan di rentang ini.</p>';
@@ -957,7 +963,7 @@
   }
 
   // Jembatan untuk pos.js dan akun.js
-  window.AdminKit = { API, toast, esc, rp, $, $$, ART, timeFmt, me: () => me, branches: () => branches, loadOrders: () => loadOrders(false), loadBranches };
+  window.AdminKit = { API, toast, esc, rp, $, $$, ART, timeFmt, beep, setTab, me: () => me, branches: () => branches, orders: () => orders, loadOrders: () => loadOrders(false), loadBranches };
 
   if (token) start(); else showLogin();
 })();

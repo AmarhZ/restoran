@@ -19,6 +19,8 @@ const auth = require('./lib/admin');
 const staff = require('./lib/staff')(db, () => auth.username());
 const backup = require('./lib/backup');
 const push = require('./lib/push');
+const promoLib = require('./lib/promo');
+const mountExtras = require('./lib/extras');
 
 const PORT = Number(process.env.PORT) || 3000;
 
@@ -106,7 +108,10 @@ const publicBranch = b => ({ id: b.id, code: b.code, name: b.name, address: b.ad
 const stockOf = (b, id) => (b && b.stock && Number.isInteger(b.stock[id])) ? b.stock[id] : null;
 const availableAt = (m, b) => !!m.available && !(b && (b.soldOut || []).includes(m.id)) && stockOf(b, m.id) !== 0;
 // Stok ditahan saat pesanan dibuat dan dikembalikan bila pesanan batal atau kedaluwarsa.
+function promoOf(order) { return order.promo && order.promo.id ? (db.settings.promos || []).find(p => p.id === order.promo.id) : null; }
 function releaseStock(order) {
+  // Kuota kode promo ikut kembali bila pesanan batal atau kedaluwarsa.
+  if (order.promo && order.promo.id && !order.promo.released) { const p = promoOf(order); if (p && p.used > 0) p.used--; order.promo.released = true; }
   if (!order.holds || order.released) return;
   const b = db.branches.find(x => order.branch && x.id === order.branch.id);
   if (b) for (const [id, q] of Object.entries(order.holds)) if (stockOf(b, id) !== null) b.stock[id] += q;
@@ -114,6 +119,7 @@ function releaseStock(order) {
 }
 // Pelanggan terlambat bayar tetapi uangnya masuk: tahan stok lagi (tidak pernah di bawah nol).
 function holdStockAgain(order) {
+  if (order.promo && order.promo.released) { const p = promoOf(order); if (p) p.used++; order.promo.released = false; }
   if (!order.holds || !order.released) return;
   const b = db.branches.find(x => order.branch && x.id === order.branch.id);
   if (b) for (const [id, q] of Object.entries(order.holds)) if (stockOf(b, id) !== null) b.stock[id] = Math.max(0, b.stock[id] - q);
@@ -182,16 +188,48 @@ function dynamicPayload(total) {
   try { return qris.toDynamic(q.payload, total); } catch { return ''; }
 }
 
+// Nomor antrean per cabang, mulai dari 1 setiap hari.
+function nextNo(branch) {
+  const day = new Date().toDateString();
+  let n = 0;
+  for (let i = db.orders.length - 1; i >= 0; i--) {
+    const o = db.orders[i];
+    if (new Date(o.createdAt).toDateString() !== day) break;
+    if (o.branch && o.branch.id === branch.id && o.no > n) n = o.no;
+  }
+  return n + 1;
+}
+// Perkiraan menit sampai pesanan siap: waktu dasar + tambahan untuk tiap pesanan yang lebih dulu dibayar di cabang yang sama.
+const paidAtOf = o => Date.parse((o.payment && o.payment.paidAt) || o.createdAt);
+function etaOf(o) {
+  if (o.status !== 'paid' && o.status !== 'preparing') return null;
+  const s = db.settings;
+  let ahead = 0;
+  for (let i = db.orders.length - 1; i >= 0; i--) {
+    const x = db.orders[i];
+    if (Date.now() - Date.parse(x.createdAt) > 12 * 3600000) break;
+    if (x === o || !x.branch || !o.branch || x.branch.id !== o.branch.id) continue;
+    if ((x.status === 'paid' || x.status === 'preparing') && paidAtOf(x) < paidAtOf(o)) ahead++;
+  }
+  let minutes = s.prepMinutes + ahead * s.prepPerOrder;
+  if (o.status === 'preparing' && o.preparingAt) minutes -= Math.floor((Date.now() - Date.parse(o.preparingAt)) / 60000);
+  return { minutes: Math.max(o.status === 'preparing' ? 1 : s.prepMinutes, Math.min(minutes, 180)), ahead };
+}
+
 function publicOrder(o) {
   return {
     id: o.id,
     createdAt: o.createdAt,
     status: o.status,
     items: o.items,
+    no: o.no || null,
     subtotal: o.subtotal,
+    discount: o.discount || 0,
+    promo: o.promo ? o.promo.code : '',
     taxPercent: o.taxPercent,
     tax: o.tax,
     total: o.total,
+    eta: etaOf(o),
     customer: { name: o.customer.name, table: o.customer.table },
     branch: o.branch ? { code: o.branch.code, name: o.branch.name } : null,
     push: !!o.push,
@@ -255,7 +293,7 @@ function adminUser(p) {
 // Tiap peran hanya boleh yang tertulis di sini; semua rute lain khusus Admin (owner).
 const COMMON_ALLOWED = [['GET', /^\/api\/admin\/me$/], ['POST', /^\/api\/admin\/me\/password$/]];
 const ROLE_ALLOWED = {
-  cashier: [...COMMON_ALLOWED, ['GET', /^\/api\/admin\/(orders|stream|branches)$/], ['PATCH', /^\/api\/admin\/orders\/[^/]+$/], ['POST', /^\/api\/admin\/orders$/]],
+  cashier: [...COMMON_ALLOWED, ['GET', /^\/api\/admin\/(orders|stream|branches|calls|shift|shifts)$/], ['PATCH', /^\/api\/admin\/orders\/[^/]+$/], ['POST', /^\/api\/admin\/orders$/], ['POST', /^\/api\/admin\/calls\/[^/]+\/done$/], ['POST', /^\/api\/admin\/shift\/(open|close)$/]],
   warehouse: [...COMMON_ALLOWED, ['GET', /^\/api\/admin\/(menu|branches|stock-log)$/], ['PUT', /^\/api\/admin\/branches\/[^/]+\/(stock|stock-count)$/], ['POST', /^\/api\/admin\/branches\/[^/]+\/stock-reset$/]],
   cook: [...COMMON_ALLOWED] // koki memakai layar dapur (/api/kitchen)
 };
@@ -511,7 +549,8 @@ function prepareOrder(body, branch) {
     const extra = v.picked.reduce((a, p) => a + p.price, 0);
     items.push({
       id: v.m.id, name: v.m.name, price: v.m.price + extra, basePrice: v.m.price, qty: v.qty, note: v.note,
-      options: v.picked.map(p => ({ group: p.group, name: p.name, price: p.price }))
+      options: v.picked.map(p => ({ group: p.group, name: p.name, price: p.price })),
+      sel: v.picked.reduce((a, p) => { (a[p.gid] = a[p.gid] || []).push(p.cid); return a; }, {})
     });
   }
 
@@ -528,10 +567,19 @@ function prepareOrder(body, branch) {
 
   // Harga selalu dihitung ulang di server dari daftar menu.
   const subtotal = items.reduce((a, i) => a + i.price * i.qty, 0);
-  const tax = Math.round((subtotal * s.taxPercent) / 100);
-  const total = subtotal + tax;
+  // Kode promo: potongan dihitung dari subtotal, pajak dari subtotal setelah potongan.
+  let discount = 0, promo = null, promoRef = null;
+  const code = str(body.promo, 20).toUpperCase().replace(/\s+/g, '');
+  if (code) {
+    const p = (s.promos || []).find(x => x.code === code);
+    const e = p ? promoLib.evaluate(p, { subtotal, branchId: branch.id }) : { error: 'Kode promo tidak ditemukan.' };
+    if (e.error) return { status: 400, error: e.error };
+    discount = e.discount; promoRef = p; promo = { id: p.id, code: p.code, label: promoLib.label(p) };
+  }
+  const tax = Math.round(((subtotal - discount) * s.taxPercent) / 100);
+  const total = subtotal - discount + tax;
   if (total < 1000) return { status: 400, error: 'Total pesanan terlalu kecil.' };
-  return { items, subtotal, tax, total, holds };
+  return { items, subtotal, discount, promo, promoRef, tax, total, holds };
 }
 
 const ORDER_RATE = Number(process.env.ORDER_RATE_PER_MIN) || 10; // pesanan per menit per IP; batas lain mengikutinya
@@ -554,13 +602,14 @@ app.post('/api/orders', limiter(ORDER_RATE, 60000), (req, res) => {
 
   const r = prepareOrder(body, branch);
   if (r.error) return res.status(r.status).json({ error: r.error });
-  const { items, subtotal, tax, total, holds } = r;
+  const { items, subtotal, discount, promo, tax, total, holds } = r;
 
   const order = {
     id: newOrderId(),
     createdAt: new Date().toISOString(),
     status: 'pending_payment',
-    items, subtotal, taxPercent: s.taxPercent, tax, total,
+    no: nextNo(branch),
+    items, subtotal, ...(promo ? { discount, promo: { id: promo.id, code: promo.code } } : {}), taxPercent: s.taxPercent, tax, total,
     customer: { name, phone, table },
     branch: { id: branch.id, code: branch.code, name: branch.name },
     payment: { method: 'qris_static', expiresAt: new Date(Date.now() + PAY_WINDOW_MIN * 60000).toISOString(), claimedAt: null, paidAt: null }
@@ -569,10 +618,20 @@ app.post('/api/orders', limiter(ORDER_RATE, 60000), (req, res) => {
     order.holds = holds;
     for (const [id, q] of Object.entries(holds)) branch.stock[id] -= q;
   }
+  if (r.promoRef) r.promoRef.used++;
   db.orders.push(order);
   db.save();
   emitOrder(order);
   res.status(201).json(publicOrder(order));
+});
+
+// Hitung ulang total di server (termasuk kode promo) untuk ditampilkan sebelum pelanggan memesan.
+app.post('/api/quote', limiter(ORDER_RATE * 6, 60000), (req, res) => {
+  const branch = findBranch(req.body && req.body.branch);
+  if (!branch) return res.status(400).json({ error: 'Pilih cabang dulu.' });
+  const r = prepareOrder(req.body || {}, branch);
+  if (r.error) return res.status(r.status).json({ error: r.error });
+  res.json({ subtotal: r.subtotal, discount: r.discount, tax: r.tax, total: r.total, taxPercent: db.settings.taxPercent, promo: r.promo ? { code: r.promo.code, label: r.promo.label } : null });
 });
 
 app.get('/api/orders/:id', (req, res) => {
@@ -683,7 +742,7 @@ admin.use(adminAuth);
 
 admin.get('/me', (req, res) => {
   const b = db.branches.find(x => x.id === req.user.branch);
-  res.json({ name: req.user.name, restaurant: db.settings.name, role: req.user.role, root: req.user.id === 'root', branch: b ? { id: b.id, name: b.name } : null });
+  res.json({ name: req.user.name, restaurant: db.settings.name, role: req.user.role, root: req.user.id === 'root', branch: b ? { id: b.id, name: b.name } : null, tableCount: db.settings.tableCount });
 });
 // Staf mengganti password sendiri. Akun utama memakai /password.
 admin.post('/me/password', limiter(8, 10 * 60000), (req, res) => {
@@ -834,8 +893,8 @@ admin.post('/orders', limiter(120, 60000), (req, res) => {
   }
   const now = new Date().toISOString();
   const order = {
-    id: newOrderId(), createdAt: now, status: cash ? 'paid' : 'pending_payment',
-    items: r.items, subtotal: r.subtotal, taxPercent: db.settings.taxPercent, tax: r.tax, total: r.total,
+    id: newOrderId(), createdAt: now, status: cash ? 'paid' : 'pending_payment', no: nextNo(branch),
+    items: r.items, subtotal: r.subtotal, ...(r.promo ? { discount: r.discount, promo: { id: r.promo.id, code: r.promo.code } } : {}), taxPercent: db.settings.taxPercent, tax: r.tax, total: r.total,
     customer: { name, phone, table },
     branch: { id: branch.id, code: branch.code, name: branch.name },
     source: 'kasir', createdBy: req.user.name,
@@ -844,8 +903,9 @@ admin.post('/orders', limiter(120, 60000), (req, res) => {
       : { method: 'qris_static', expiresAt: new Date(Date.now() + PAY_WINDOW_MIN * 60000).toISOString(), claimedAt: null, paidAt: null }
   };
   if (Object.keys(r.holds).length) { order.holds = r.holds; for (const [id, q] of Object.entries(r.holds)) branch.stock[id] -= q; }
+  if (r.promoRef) r.promoRef.used++;
   db.orders.push(order);
-  audit(req.user, 'pesan_manual', `#${order.id.slice(-6)} ${cash ? 'tunai' : 'QRIS'} ${rpFmt(order.total)} di ${branch.name}`, branch.id);
+  audit(req.user, 'pesan_manual', `#${order.id.slice(-6)} ${cash ? 'tunai' : 'QRIS'} ${rpFmt(order.total)} di ${branch.name}${r.promo ? ' dengan kode ' + r.promo.code : ''}`, branch.id);
   db.save();
   emitOrder(order);
   res.status(201).json({ ...publicOrder(order), change, cashReceived: received });
@@ -870,6 +930,7 @@ admin.patch('/orders/:id', (req, res) => {
   const wasExpired = order.status === 'expired';
   const was = order.status;
   order.status = next;
+  if (next === 'preparing') order.preparingAt = new Date().toISOString();
   if (next === 'paid') { order.payment.paidAt = new Date().toISOString(); order.payment.confirmedBy = req.user.name; if (wasExpired) holdStockAgain(order); }
   if (next === 'cancelled') releaseStock(order);
   audit(req.user, next === 'paid' ? 'bayar_konfirmasi' : next === 'cancelled' ? 'pesanan_batal' : 'pesanan_status', `#${order.id.slice(-6)} ${STATUS_TEXT[was] || was} ke ${STATUS_TEXT[next] || next}${next === 'paid' ? ' (' + rpFmt(order.total) + ')' : ''}`, order.branch && order.branch.id);
@@ -1054,9 +1115,16 @@ admin.delete('/qris', (req, res) => {
   res.json({ ok: true });
 });
 
+// Data internal yang tidak boleh keluar lewat API pengaturan (ada endpoint khusus untuk tiap datanya).
+const INTERNAL_SETTINGS = ['staff', 'audit', 'rootSeen', 'calls', 'shifts', 'promos'];
+function settingsPub() {
+  const o = { ...db.settings };
+  for (const k of INTERNAL_SETTINGS) delete o[k];
+  return o;
+}
 admin.get('/settings', (req, res) => {
   const q = qrisSource();
-  const { qrisPayload, kitchenPinHash, staff: _staff, audit: _audit, rootSeen: _seen, ...pub } = db.settings;
+  const { qrisPayload, kitchenPinHash, ...pub } = settingsPub();
   res.json({ ...pub, kitchenPinSet: !!kitchenPinHash, qrisReady: !!q, qrisIsDefault: !!q && !q.uploaded, qrisDefaultMerchant: DEFAULT_MERCHANT, qrisHasPayload: !!(q && q.payload), qrisDynamic: db.settings.qrisDynamic !== false });
 });
 admin.put('/settings', (req, res) => {
@@ -1073,12 +1141,18 @@ admin.put('/settings', (req, res) => {
     if (!Number.isFinite(t) || t < 0 || t > 30) return res.status(400).json({ error: 'Pajak harus 0 – 30%.' });
     next.taxPercent = t;
   }
+  for (const [k, lo, hi, label] of [['prepMinutes', 1, 120, 'Waktu dasar'], ['prepPerOrder', 0, 30, 'Tambahan per antrean'], ['tableCount', 0, 200, 'Jumlah meja']]) {
+    if (b[k] === undefined) continue;
+    const n = Number(b[k]);
+    if (!Number.isInteger(n) || n < lo || n > hi) return res.status(400).json({ error: `${label} harus bilangan bulat ${lo} – ${hi}.` });
+    next[k] = n;
+  }
   if (b.open !== undefined) next.open = !!b.open;
   if (b.qrisDynamic !== undefined) next.qrisDynamic = !!b.qrisDynamic;
   Object.assign(db.settings, next);
   audit(req.user, 'pengaturan', 'Pengaturan restoran diubah');
   db.save();
-  const { qrisPayload, kitchenPinHash, staff: _staff, audit: _audit, rootSeen: _seen, ...pub } = db.settings;
+  const { qrisPayload, kitchenPinHash, ...pub } = settingsPub();
   res.json({ ...pub, kitchenPinSet: !!kitchenPinHash });
 });
 
@@ -1137,11 +1211,11 @@ function reportQuery(q) {
 
 admin.get('/report', (req, res) => {
   const r = reportQuery(req.query);
-  const totals = { orders: r.list.length, items: 0, subtotal: 0, tax: 0, revenue: 0 };
+  const totals = { orders: r.list.length, items: 0, subtotal: 0, discount: 0, tax: 0, revenue: 0 };
   const byBranch = new Map(), byDay = new Map(), top = new Map();
   for (const o of r.list) {
     const n = o.items.reduce((a, i) => a + i.qty, 0);
-    totals.items += n; totals.subtotal += o.subtotal; totals.tax += o.tax; totals.revenue += o.total;
+    totals.items += n; totals.subtotal += o.subtotal; totals.discount += o.discount || 0; totals.tax += o.tax; totals.revenue += o.total;
     const bk = o.branch ? o.branch.id : '-';
     const b = byBranch.get(bk) || { code: o.branch ? o.branch.code : '-', name: o.branch ? o.branch.name : 'Tanpa cabang', orders: 0, items: 0, revenue: 0 };
     b.orders++; b.items += n; b.revenue += o.total; byBranch.set(bk, b);
@@ -1175,11 +1249,11 @@ admin.get('/report.csv', (req, res) => {
   const stamp = t => { const d = new Date(Date.parse(t) + r.tz * 60000).toISOString(); return [d.slice(0, 10), d.slice(11, 16)]; };
   const rows = [];
   if (type === 'pesanan') {
-    rows.push(['Tanggal', 'Jam', 'Kode', 'Cabang', 'Meja', 'Pemesan', 'Status', 'Item', 'Subtotal', 'Pajak', 'Total']);
+    rows.push(['Tanggal', 'Jam', 'Kode', 'Cabang', 'Meja', 'Pemesan', 'Status', 'Item', 'Subtotal', 'Pajak', 'Total', 'Diskon', 'Kode promo']);
     for (const o of r.list) {
       const [d, h] = stamp((o.payment && o.payment.paidAt) || o.createdAt);
       const itemTxt = o.items.map(i => `${i.qty}x ${i.name}${i.options && i.options.length ? ' (' + i.options.map(x => x.name).join(', ') + ')' : ''}`).join('; ');
-      rows.push([d, h, o.id, o.branch ? o.branch.name : '', o.customer.table, o.customer.name, o.status, itemTxt, o.subtotal, o.tax, o.total]);
+      rows.push([d, h, o.id, o.branch ? o.branch.name : '', o.customer.table, o.customer.name, o.status, itemTxt, o.subtotal, o.tax, o.total, o.discount || 0, o.promo ? o.promo.code : '']);
     }
   } else {
     rows.push(['Tanggal', 'Kode', 'Cabang', 'Menu', 'Pilihan', 'Jumlah', 'Harga satuan', 'Subtotal', 'Catatan']);
@@ -1193,6 +1267,7 @@ admin.get('/report.csv', (req, res) => {
   res.send(body);
 });
 
+mountExtras({ app, admin, db, bus, audit, limiter, str, findBranch, inScope, rpFmt, ratePerMin: ORDER_RATE });
 app.use('/api/admin', admin);
 
 // ---------- Layar dapur ----------
@@ -1228,6 +1303,7 @@ kitchen.patch('/orders/:id', (req, res) => {
   if (KITCHEN_NEXT[order.status] !== next) return res.status(400).json({ error: 'Status ini sudah berubah. Layar akan diperbarui.' });
   const was = order.status;
   order.status = next;
+  if (next === 'preparing') order.preparingAt = new Date().toISOString();
   order.kitchenBy = req.kuser.name;
   audit(req.kuser, 'dapur_status', `#${order.id.slice(-6)} ${STATUS_TEXT[was]} ke ${STATUS_TEXT[next]}`, order.branch && order.branch.id);
   db.save();
@@ -1256,7 +1332,7 @@ app.get('/manifest.webmanifest', (req, res) => {
   res.json({
     name: db.settings.name, short_name: db.settings.name.slice(0, 12), description: db.settings.tagline || 'Pesan dari meja, bayar dengan QRIS.',
     lang: 'id', start_url: '/?src=pwa', scope: '/', display: 'standalone', orientation: 'portrait',
-    background_color: '#efe8dd', theme_color: '#2c365a',
+    background_color: '#12151c', theme_color: '#12151c',
     icons: [
       { src: '/img/icon-192.png', sizes: '192x192', type: 'image/png', purpose: 'any' },
       { src: '/img/icon-512.png', sizes: '512x512', type: 'image/png', purpose: 'any' },

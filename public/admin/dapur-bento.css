@@ -1,0 +1,8 @@
+/* Layar dapur: Outfit + amber, sudut membulat */
+:root { --deep: #12151c; --deep-2: #1d2230; --ocean: #3a4155; --cream: #f1eee8; --paper: #1d2230; --line: #3a4155; --ink: #f1eee8; --ink-2: #a9b0bf; --coral: #ff9a8a; --amber: #f2b84b; --display: 'Outfit', system-ui, sans-serif; --body: 'Outfit', system-ui, sans-serif; }
+body { font-family: var(--body); }
+.pin h1, .bar h1 { font-style: normal; font-weight: 700; letter-spacing: -.02em; }
+.btn { border-radius: 16px; background: var(--amber); border-color: var(--amber); color: #1b1405; font-weight: 700; }
+.go { background: var(--amber); border-color: var(--amber); color: #1b1405; border-radius: 16px; }
+.go.done { background: transparent; color: var(--amber); }
+.op { color: var(--ink-2); }

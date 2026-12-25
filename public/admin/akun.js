@@ -8,7 +8,8 @@
     masuk: 'Masuk', login_gagal: 'Gagal masuk', bayar_konfirmasi: 'Konfirmasi bayar', pesanan_batal: 'Batalkan pesanan', pesanan_status: 'Ubah status pesanan',
     pesan_manual: 'Pesan manual', dapur_status: 'Dapur', stok_isi: 'Isi stok', stok_ketersediaan: 'Ketersediaan menu', stok_reset: 'Isi ulang stok harian',
     akun_buat: 'Buat akun', akun_ubah: 'Ubah akun', akun_hapus: 'Hapus akun', menu_tambah: 'Tambah menu', menu_ubah: 'Ubah menu', menu_hapus: 'Hapus menu',
-    pengaturan: 'Pengaturan', pemulihan: 'Pemulihan data', pin_dapur: 'PIN dapur'
+    pengaturan: 'Pengaturan', pemulihan: 'Pemulihan data', pin_dapur: 'PIN dapur',
+    panggilan_selesai: 'Panggilan selesai', promo_dibuat: 'Buat promo', promo_diubah: 'Ubah promo', promo_dihapus: 'Hapus promo', shift_buka: 'Buka shift', shift_tutup: 'Tutup shift'
   };
   let data = null, part = 'users', editing = null;
 

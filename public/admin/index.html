@@ -7,8 +7,10 @@
   <meta name="robots" content="noindex, nofollow">
   <link rel="preconnect" href="https://fonts.googleapis.com">
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
-  <link href="https://fonts.googleapis.com/css2?family=Cormorant+Garamond:ital,wght@0,600;0,700;1,600;1,700&family=DM+Sans:wght@500;600;700;800&display=swap" rel="stylesheet">
+  <link href="https://fonts.googleapis.com/css2?family=Outfit:wght@400;500;600;700&display=swap" rel="stylesheet">
   <link rel="stylesheet" href="/admin/admin.css">
+  <link rel="stylesheet" href="/admin/bento.css">
+  <script src="/js/theme.js"></script>
 </head>
 <body>
 
@@ -43,13 +45,17 @@
       <nav class="side-nav" aria-label="Menu admin">
         <button data-tab="orders" aria-current="page" data-roles="owner cashier">Pesanan <span class="badge" id="orders-badge" hidden>0</span></button>
         <button data-tab="manual" data-roles="owner cashier">Pesan manual</button>
+        <button data-tab="tables" data-roles="owner cashier">Meja <span class="badge" id="tables-badge" hidden>0</span></button>
+        <button data-tab="shift" data-roles="owner cashier">Shift kasir</button>
         <button data-tab="menu" data-roles="owner warehouse" id="nav-menu">Menu</button>
         <button data-tab="branches" data-roles="owner">Cabang</button>
         <button data-tab="report" data-roles="owner">Laporan</button>
+        <button data-tab="promos" data-roles="owner">Promo</button>
         <button data-tab="accounts" data-roles="owner">Akun</button>
         <button data-tab="settings" data-roles="owner">Pengaturan</button>
       </nav>
       <div class="side-foot">
+        <button class="theme-btn" type="button" data-theme-toggle></button>
         <p class="who" id="who" hidden></p>
         <button id="own-pw" type="button" hidden>Ganti password saya</button>
         <a href="/" target="_blank" rel="noopener">Lihat website</a>
@@ -65,6 +71,7 @@
           <div><h1>Pesanan</h1><p class="muted">Diperbarui otomatis setiap beberapa detik.</p></div>
           <div class="head-tools"><label class="field inline" id="branch-filter-wrap" hidden><span class="sr-only">Cabang</span><select id="branch-filter" aria-label="Filter cabang"></select></label><label class="sound"><input type="checkbox" id="sound" checked> Bunyi pesanan baru</label></div>
         </header>
+        <div id="calls-bar" class="calls-bar" aria-live="polite"></div>
         <div id="qris-warn" class="notice bad" hidden role="alert" style="margin:0 0 16px">Gambar QRIS belum diunggah, jadi pelanggan belum bisa memesan. <button class="btn small" id="go-settings" type="button" style="margin-left:6px">Buka Pengaturan</button></div>
         <div class="stats" id="stats"></div>
         <div class="chips" id="filters" role="tablist" aria-label="Filter pesanan"></div>
@@ -107,6 +114,11 @@
             <h2>Pesanan</h2>
             <div id="pos-lines" class="pos-lines"></div>
             <dl class="pos-sum" id="pos-sum"></dl>
+            <div class="pos-promo">
+              <label class="field" for="pos-promo"><span>Kode promo (opsional)</span></label>
+              <div class="promo-row"><input id="pos-promo" maxlength="20" autocomplete="off" autocapitalize="characters" spellcheck="false" placeholder="Masukkan kode"><button class="btn small" id="pos-promo-apply" type="button">Pakai</button></div>
+              <p class="promo-msg" id="pos-promo-msg" role="status" hidden></p>
+            </div>
             <div class="grid2">
               <label class="field"><span>Nama pelanggan</span><input id="pos-name" maxlength="60" placeholder="Boleh kosong"></label>
               <label class="field"><span>Meja</span><input id="pos-table" maxlength="10" placeholder="Atau bawa pulang"></label>
@@ -126,6 +138,39 @@
             <div id="pos-result" class="pos-result" hidden role="status"></div>
           </aside>
         </div>
+      </section>
+
+      <!-- Denah meja -->
+      <section id="tab-tables" class="tab" data-roles="owner cashier" hidden>
+        <header class="page-head">
+          <div><h1>Meja</h1><p class="muted">Status tiap meja dari pesanan dan panggilan yang sedang berjalan. Diperbarui otomatis.</p></div>
+          <div class="head-tools"><label class="field inline" id="tm-branch-wrap" hidden><span class="sr-only">Cabang</span><select id="tm-branch" aria-label="Cabang"></select></label></div>
+        </header>
+        <div class="tm-legend" aria-hidden="true"><span data-s="free">Kosong</span><span data-s="pay">Belum bayar</span><span data-s="cook">Dimasak</span><span data-s="ready">Siap diantar</span><span data-s="call">Memanggil</span></div>
+        <div class="tm-grid" id="tm-grid"></div>
+        <section class="panel tm-detail" id="tm-detail" hidden></section>
+      </section>
+
+      <!-- Buka tutup kasir -->
+      <section id="tab-shift" class="tab" data-roles="owner cashier" hidden>
+        <header class="page-head">
+          <div><h1>Shift kasir</h1><p class="muted">Catat modal awal laci kasir saat buka, lalu cocokkan dengan uang yang dihitung saat tutup.</p></div>
+          <div class="head-tools"><label class="field inline" id="sh-branch-wrap" hidden><span class="sr-only">Cabang</span><select id="sh-branch" aria-label="Cabang"></select></label></div>
+        </header>
+        <div id="sh-now"></div>
+        <section class="panel">
+          <h2>Riwayat shift</h2>
+          <div class="table-wrap" id="sh-history"></div>
+        </section>
+      </section>
+
+      <!-- Kode promo (Admin) -->
+      <section id="tab-promos" class="tab" data-roles="owner" hidden>
+        <header class="page-head">
+          <div><h1>Promo</h1><p class="muted">Kode potongan harga yang dimasukkan pelanggan di keranjang atau kasir di pesan manual.</p></div>
+          <div class="head-tools"><button class="btn primary" id="promo-add" type="button">Buat kode</button></div>
+        </header>
+        <div class="table-wrap"><div id="promo-list"></div></div>
       </section>
 
       <!-- Akun (Admin): pantau semua pengguna -->
@@ -206,6 +251,16 @@
               <label class="field"><span>Pajak restoran (%)</span><input id="s-tax" type="number" min="0" max="30" step="0.5"></label>
             </div>
             <label class="check"><input type="checkbox" id="s-open"> Restoran buka (menerima pesanan di semua cabang)</label>
+          </div>
+
+          <div class="panel">
+            <h2>Antrean dan meja</h2>
+            <p class="muted">Dipakai untuk perkiraan waktu siap yang tampil di halaman pelanggan, dan untuk denah meja di tab Meja.</p>
+            <div class="grid2">
+              <label class="field"><span>Waktu dasar memasak (menit)</span><input id="s-prep" type="number" min="1" max="120" step="1"></label>
+              <label class="field"><span>Tambahan per pesanan di depan (menit)</span><input id="s-prep-per" type="number" min="0" max="30" step="1"></label>
+              <label class="field"><span>Jumlah meja</span><input id="s-tables" type="number" min="0" max="200" step="1"></label>
+            </div>
           </div>
 
           <div class="panel">
@@ -413,8 +468,31 @@
 
   <div class="toast" id="toast" role="status" aria-live="polite"></div>
 
+  <dialog id="promo-dialog" class="dlg" aria-labelledby="pm-title">
+    <form id="promo-form" novalidate>
+      <h2 id="pm-title" tabindex="-1">Kode promo</h2>
+      <div class="grid2">
+        <label class="field"><span>Kode</span><input id="pm-code" maxlength="20" autocomplete="off" autocapitalize="characters" spellcheck="false" placeholder="HEMAT10" required></label>
+        <label class="field"><span>Jenis potongan</span>
+          <select id="pm-type"><option value="percent">Persen dari subtotal</option><option value="fixed">Nominal rupiah</option></select></label>
+        <label class="field"><span id="pm-value-lbl">Besar potongan (%)</span><input id="pm-value" type="number" min="1" step="1" inputmode="numeric" required></label>
+        <label class="field" id="pm-max-wrap"><span>Batas potongan (Rp, kosong = tanpa batas)</span><input id="pm-max" type="number" min="0" step="500" inputmode="numeric"></label>
+        <label class="field"><span>Belanja minimal (Rp)</span><input id="pm-min" type="number" min="0" step="500" inputmode="numeric"></label>
+        <label class="field"><span>Kuota pemakaian (0 = tanpa batas)</span><input id="pm-limit" type="number" min="0" step="1" inputmode="numeric"></label>
+        <label class="field"><span>Berlaku sampai (kosong = tanpa batas)</span><input id="pm-exp" type="date"></label>
+        <label class="field"><span>Cabang</span><select id="pm-branch"></select></label>
+      </div>
+      <label class="field"><span>Catatan internal</span><input id="pm-note" maxlength="80" placeholder="Contoh: promo akhir tahun"></label>
+      <label class="check"><input type="checkbox" id="pm-active" checked> Kode aktif</label>
+      <p class="notice bad" id="pm-err" role="alert" hidden></p>
+      <div class="dlg-foot"><button class="btn" type="button" id="pm-cancel">Batal</button><button class="btn primary" type="submit">Simpan kode</button></div>
+    </form>
+  </dialog>
+
+  <script src="/js/assist.js"></script>
   <script src="/admin/admin.js"></script>
   <script src="/admin/pos.js"></script>
   <script src="/admin/akun.js"></script>
+  <script src="/admin/ops.js"></script>
 </body>
 </html>

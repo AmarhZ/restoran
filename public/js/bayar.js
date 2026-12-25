@@ -38,11 +38,13 @@
   function summary(o) {
     return `<div class="panel">
       <h2>Rincian pesanan</h2>
-      <p class="muted" style="margin:0 0 12px">Kode <strong>${esc(shortCode(o))}</strong>${o.branch ? ` · ${esc(o.branch.name)}` : ''} · atas nama ${esc(o.customer.name)}${o.customer.table ? ` · meja ${esc(o.customer.table)}` : ''}</p>
+      <p class="muted" style="margin:0 0 12px">Kode <strong>${esc(shortCode(o))}</strong>${o.no ? ` · antrean <strong>${o.no}</strong>` : ''}${o.branch ? ` · ${esc(o.branch.name)}` : ''} · atas nama ${esc(o.customer.name)}${o.customer.table ? ` · meja ${esc(o.customer.table)}` : ''}</p>
       ${o.items.map(i => `<div class="sum-line"><span>${i.qty}× ${esc(i.name)}${i.options && i.options.length ? `<br><small class="muted">${esc(i.options.map(x => x.name).join(', '))}</small>` : ''}${i.note ? `<br><small class="muted">${esc(i.note)}</small>` : ''}</span><span>${rp(i.price * i.qty)}</span></div>`).join('')}
       <div class="sum-line"><span>Subtotal</span><span>${rp(o.subtotal)}</span></div>
+      ${o.discount > 0 ? `<div class="sum-line disc"><span>Diskon ${esc(o.promo)}</span><span>-${rp(o.discount)}</span></div>` : ''}
       ${o.tax > 0 ? `<div class="sum-line"><span>Pajak ${esc(o.taxPercent)}%</span><span>${rp(o.tax)}</span></div>` : ''}
       <div class="sum-line total"><span>Total</span><span>${rp(o.total)}</span></div>
+      ${['paid', 'preparing', 'ready', 'completed'].includes(o.status) ? '<a class="btn alt block" id="wa-receipt" target="_blank" rel="noopener" href="#" style="margin-top:14px">Kirim struk ke WhatsApp</a>' : ''}
     </div>`;
   }
 
@@ -79,6 +81,19 @@
     </div>`;
   }
 
+  // Nomor antrean dan perkiraan waktu siap. Perkiraan hanya ada saat pesanan sudah dibayar dan belum siap.
+  function queueEta(o) {
+    const eta = o.eta;
+    if (!o.no && !eta) return '';
+    const etaTxt = !eta ? '' : o.status === 'preparing'
+      ? 'Sedang dimasak di dapur.'
+      : eta.ahead > 0 ? `${eta.ahead} pesanan dibuat lebih dulu.` : 'Pesananmu yang berikutnya dimasak.';
+    return `<div class="qe">
+      ${o.no ? `<div class="qe-no"><small>Nomor antrean</small><b>${o.no}</b></div>` : ''}
+      ${etaTxt ? `<div class="qe-eta"><small>Estimasi</small><b>${eta.minutes} <i>menit</i></b><span>${esc(etaTxt)}</span></div>` : ''}
+    </div>`;
+  }
+
   function paidPanel(o) {
     const labels = {
       paid: ['Pembayaran diterima', 'Pesananmu sudah masuk ke dapur. Kami segera menyiapkannya.'],
@@ -90,9 +105,10 @@
       ${['paid', 'completed'].includes(o.status) ? '<svg class="check" viewBox="0 0 52 52" aria-hidden="true"><circle cx="26" cy="26" r="23"/><path d="M15 27l8 8 14-16"/></svg>' : ''}
       <h1 class="state-title">${labels[0]}</h1>
       <p class="muted" style="margin:0">${labels[1]}</p>
+      ${queueEta(o)}
       ${track(o.status)}
       <p style="margin:18px 0 0">Tunjukkan kode <strong style="font-size:1.4rem;letter-spacing:.06em">${esc(shortCode(o))}</strong> jika pelayan menanyakan pesananmu.</p>
-      ${o.status === 'completed' ? '<a class="btn block" style="margin-top:20px" href="/#menu">Pesan lagi</a>' : ''}
+      ${o.status === 'completed' ? '<button class="btn block" id="reorder" type="button" style="margin-top:20px">Pesan lagi yang sama</button><a class="btn alt block" style="margin-top:10px" href="/#menu">Lihat menu</a>' : ''}
     </div>`;
   }
 
@@ -115,13 +131,39 @@
     if (root.dataset.key !== key) {
       root.dataset.key = key;
       lastMain = main;
-      root.innerHTML = `<div class="pay-grid"><div><div id="main">${main}</div><div id="notify"></div></div><div>${summary(order)}</div></div>`;
+      root.innerHTML = `<div class="pay-grid"><div><div id="main">${main}</div><div id="notify"></div><div id="assist"></div></div><div id="side">${summary(order)}</div></div>`;
       if (pending) bindPending();
+      bindDone(); mountAssist();
     } else if (!pending && main !== lastMain) {
       // hanya digambar ulang jika isinya berubah (animasi tidak berulang tiap polling)
       lastMain = main;
       $('#main').innerHTML = main;
+      $('#side').innerHTML = summary(order);
+      bindDone();
     }
+  }
+
+  // Tombol di panel selesai/ringkasan: pesan ulang dan struk WhatsApp.
+  function bindDone() {
+    const re = $('#reorder');
+    if (re) re.addEventListener('click', () => {
+      WSAssist.saveReorder(order);
+      location.href = '/?ulang=1' + (order.branch ? '&cabang=' + encodeURIComponent(order.branch.code) : '') + (order.customer.table ? '&meja=' + encodeURIComponent(order.customer.table) : '');
+    });
+    const wa = $('#wa-receipt');
+    if (wa) wa.href = WSAssist.waLink('', WSAssist.receiptText(order, config.name));
+  }
+
+  // Panggil pelayan: hanya saat pesanan sudah dibayar dan belum selesai, karena itulah saat pelanggan duduk di meja.
+  let assistKey = '';
+  function mountAssist() {
+    const box = $('#assist'); if (!box) return;
+    const on = order.branch && ['paid', 'preparing', 'ready'].includes(order.status);
+    if (!on) { assistKey = ''; box.innerHTML = ''; return; }
+    if (assistKey === 'on' && box.firstChild) return;
+    assistKey = 'on';
+    box.innerHTML = '<div class="panel assist"><h2>Butuh sesuatu?</h2><p class="muted" style="margin:0 0 12px">Tekan tombol, staf datang ke mejamu.</p><div id="assist-body"></div></div>';
+    WSAssist.mountCall($('#assist-body'), { branch: order.branch.code, table: order.customer.table, toast });
   }
 
   // Gambar QR dinamis (nominal sudah terisi) di browser; gagal atau dimatikan -> gambar QRIS statis.
@@ -208,7 +250,7 @@
     try { if (sessionStorage.getItem('ws_conf_' + id)) return; sessionStorage.setItem('ws_conf_' + id, '1'); } catch { /* abaikan */ }
     try {
       await loadScript('/vendor/confetti.min.js');
-      const colors = ['#2c365a', '#eee8df', '#c4bcb0', '#e8a79b', '#7cc38f'];
+      const colors = ['#f2b84b', '#f1eee8', '#6fd09a', '#6aa6ff', '#ff9a8a'];
       const shot = (x, a) => window.confetti({ particleCount: 70, spread: 62, startVelocity: 48, angle: a, origin: { x, y: 0.75 }, colors, scalar: 1.05, disableForReducedMotion: true });
       shot(0.1, 60); shot(0.9, 120);
       setTimeout(() => window.confetti({ particleCount: 60, spread: 100, origin: { x: 0.5, y: 0.45 }, colors, disableForReducedMotion: true }), 250);

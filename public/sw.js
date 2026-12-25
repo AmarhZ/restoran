@@ -4,8 +4,8 @@ const VERSION = '__VERSION__';
 const CACHE = 'ws-' + VERSION;
 const SHELL = [
   '/', '/bayar.html', '/offline.html',
-  '/css/site.css', '/css/shell.css', '/css/bold.css',
-  '/js/app.js', '/js/bayar.js', '/js/pwa.js',
+  '/css/site.css', '/css/shell.css', '/css/bold.css', '/css/bento.css',
+  '/js/app.js', '/js/theme.js', '/js/bayar.js', '/js/pwa.js', '/js/assist.js',
   '/vendor/qrcode.min.js', '/vendor/confetti.min.js',
   '/img/mark.svg', '/img/icon-192.png'
 ];
