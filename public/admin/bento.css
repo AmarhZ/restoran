@@ -183,3 +183,15 @@ body .field input, body .field select, body select, body input[type="text"], bod
 .chip.alert:not([aria-selected="true"]) { box-shadow: none; border-color: var(--ink-2); }
 .side-brand .mark, .brand .mark { color: var(--ink); }
 .side-nav button[aria-current="page"] { border: 0; box-shadow: none; }
+
+/* Denah meja: tanpa garis warna di atas. Status ditandai titik berwarna di samping teks. */
+.tm { border: 1px solid var(--beige); border-top-width: 1px; border-radius: 12px; }
+.tm[data-s] { border-top-color: var(--beige); }
+.tm span { display: inline-flex; align-items: center; gap: 7px; }
+.tm span::before { content: ""; width: 9px; height: 9px; border-radius: 50%; background: var(--beige); flex: none; }
+.tm[data-s="pay"] span::before { background: var(--warn); }
+.tm[data-s="cook"] span::before { background: #6aa6ff; }
+.tm[data-s="ready"] span::before { background: var(--ok); }
+.tm[data-s="call"] span::before { background: var(--call); }
+.tm[data-s="call"] { border-color: var(--call); }
+.tm-legend span::before { border-radius: 50%; }
