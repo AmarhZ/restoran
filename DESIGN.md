@@ -50,3 +50,6 @@ Tanpa label huruf kapital berjarak di atas judul.
 - Foto menu belum ada: tampil huruf awal nama menu dengan keterangan "Foto belum diunggah", bukan emoji.
 - Bagian "Cara pesan" tiga langkah dihapus karena pola template. Info bayar dipindah ke baris "Pembayaran" di bagian info.
 - Tombol menyebut aksinya: "Saya sudah bayar", "Pasang di layar utama", "Cari di peta".
+
+### Hiasan latar
+Pola garis makanan yang sangat halus (CSS, `body::before`) dan partikel titik yang melayang pelan (`public/js/bg.js`, canvas). Berhenti saat tab tersembunyi, statis bila pengguna memilih gerak dikurangi, dan tidak ada di layar dapur.
