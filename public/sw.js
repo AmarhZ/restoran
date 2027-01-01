@@ -1,11 +1,12 @@
 // Service worker Warung Senja. Penanda versi di bawah diganti server dan berubah saat file situs berubah.
-// Aturan: data pesanan (API) dan halaman admin tidak pernah disimpan; hanya tampilan dasar.
+// Aturan: data pesanan (API) tidak pernah disimpan; hanya tampilan dasar. Tampilan admin (tanpa data) disimpan agar kasir bisa bekerja offline.
 const VERSION = '__VERSION__';
 const CACHE = 'ws-' + VERSION;
 const SHELL = [
-  '/', '/bayar.html', '/offline.html',
+  '/', '/bayar.html', '/reservasi.html', '/js/reservasi.js', '/offline.html',
   '/css/site.css', '/css/shell.css', '/css/bold.css', '/css/bento.css',
-  '/js/app.js', '/js/theme.js', '/js/bayar.js', '/js/pwa.js', '/js/assist.js', '/js/bg.js',
+  '/js/app.js', '/js/theme.js', '/js/bayar.js', '/js/pwa.js', '/js/assist.js', '/js/bg.js', '/js/i18n.js',
+  '/admin/', '/admin/admin.css', '/admin/bento.css', '/admin/admin.js', '/admin/akun.js', '/admin/ops.js', '/admin/resv.js', '/admin/cloud.js', '/admin/offline.js', '/admin/pos.js',
   '/vendor/qrcode.min.js', '/vendor/confetti.min.js',
   '/img/mark.svg', '/img/icon-192.png'
 ];
@@ -31,7 +32,24 @@ self.addEventListener('fetch', e => {
   const url = new URL(req.url);
   if (url.origin !== location.origin) return; // font dan lainnya: biarkan browser
   const p = url.pathname;
-  if (p === '/sw.js' || p.startsWith('/admin') || (p.startsWith('/api/') && !p.startsWith('/api/media/'))) return;
+  if (p === '/sw.js' || (p.startsWith('/api/') && !p.startsWith('/api/media/'))) return;
+
+  // Tampilan admin (HTML, JS, CSS; tanpa data) disimpan supaya kasir bisa memuat ulang saat offline.
+  // Data tetap hanya lewat API yang butuh masuk. Layar dapur tidak ikut disimpan.
+  if (p === '/admin' || p.startsWith('/admin/')) {
+    if (p.includes('dapur')) return;
+    e.respondWith((async () => {
+      const c = await caches.open(CACHE);
+      try {
+        const res = await fetch(req);
+        if (res.ok) c.put(req, res.clone()).catch(() => {});
+        return res;
+      } catch {
+        return (await c.match(req, { ignoreSearch: true })) || (req.mode === 'navigate' ? await c.match('/admin/') : null) || Response.error();
+      }
+    })());
+    return;
+  }
 
   // Halaman: ambil yang terbaru dari jaringan; saat offline pakai salinan terakhir.
   if (req.mode === 'navigate') {

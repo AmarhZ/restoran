@@ -5,7 +5,7 @@
   const { $, $$, esc, rp, API } = K;
   const CATS = [['all', 'Semua'], ['makanan', 'Makanan'], ['minuman', 'Minuman'], ['snack', 'Snack']];
 
-  let ready = false, menu = [], cat = 'all', q = '', cart = [], branch = null, taxPercent = 0, pay = 'cash', busy = false;
+  let offlineMode = false, ready = false, menu = [], cat = 'all', q = '', cart = [], branch = null, taxPercent = 0, pay = 'cash', busy = false;
   let promo = null, quoteSeq = 0, quoteTimer = null; // kode promo: { code, discount, sig } dari /api/quote
   let optM = null;
 
@@ -16,7 +16,9 @@
   const sub = () => cart.reduce((a, l) => a + unit(l.m, l.sel) * l.qty, 0);
   const disc = () => (promo ? Math.min(promo.discount, sub()) : 0);
   const tax = () => Math.round((sub() - disc()) * taxPercent / 100);
-  const total = () => sub() - disc() + tax();
+  let types = {};
+  const fee = () => ($('#pos-type') && $('#pos-type').value === 'delivery' ? (types.freeAbove && sub() - disc() >= types.freeAbove ? 0 : (types.fee || 0)) : 0);
+  const total = () => sub() - disc() + tax() + fee();
   const sig = () => branch + '#' + cart.map(l => l.key + 'x' + l.qty).join(',');
   function promoMsg(text, bad) { const m = $('#pos-promo-msg'); m.textContent = text || ''; m.hidden = !text; m.dataset.kind = bad ? 'bad' : 'ok'; }
   function paintPromo() { const on = !!promo; $('#pos-promo').readOnly = on; $('#pos-promo-apply').textContent = on ? 'Lepas' : 'Pakai'; if (on) $('#pos-promo').value = promo.code; }
@@ -39,6 +41,36 @@
     renderCart();
   }
 
+  const isOffline = () => offlineMode || !navigator.onLine;
+  const fmtAt = iso => new Date(iso).toLocaleTimeString('id-ID', { hour: '2-digit', minute: '2-digit' });
+  function paintOffline() {
+    const off = isOffline(), box = $('#pos-off');
+    box.hidden = !off;
+    if (off) box.textContent = 'Tidak ada koneksi. Kamu tetap bisa mencatat pesanan tunai; pesanan dikirim otomatis begitu internet kembali. QRIS dan kode promo butuh koneksi.';
+    const qris = $('input[name="pos-pay"][value="qris"]');
+    if (qris) { qris.disabled = off; if (off && pay === 'qris') { pay = 'cash'; $('input[name="pos-pay"][value="cash"]').checked = true; } }
+    $('#pos-promo-apply').disabled = off;
+    renderPay();
+  }
+  function paintQueue() {
+    const list = window.PosQueue ? PosQueue.list() : [], box = $('#pos-queue');
+    box.hidden = !list.length;
+    if (!list.length) return;
+    box.innerHTML = `<h2>Menunggu dikirim (${list.length})</h2><p class="muted">Pesanan ini sudah tercatat di perangkat ini dan akan masuk ke sistem saat internet ada.</p><ul class="offq">${list.map(x => `<li><span><b>${esc(x.meta.code || '')}</b> ${fmtAt(x.at)} · ${esc(x.meta.summary || '')} · ${rp(x.meta.total || 0)}${x.error ? `<small class="bad">Ditolak: ${esc(x.error)}</small>` : ''}</span>${x.error ? `<span class="acts"><button class="btn small" data-offq-retry="${esc(x.id)}">Coba lagi</button><button class="btn small danger" data-offq-drop="${esc(x.id)}">Buang</button></span>` : ''}</li>`).join('')}</ul><button class="btn small" type="button" id="offq-sync">Kirim sekarang</button>`;
+  }
+  window.addEventListener('online', () => { offlineMode = false; paintOffline(); load(); });
+  window.addEventListener('offline', paintOffline);
+  if (window.PosQueue) {
+    PosQueue.onChange(paintQueue);
+    window.addEventListener('offq:synced', e => { const d = e.detail; if (d.sent) K.toast(`${d.sent} pesanan offline sudah masuk ke sistem.`); if (d.failed) K.toast(`${d.failed} pesanan offline ditolak server. Lihat daftar di Pesan manual.`, true); K.loadOrders(); load(); });
+  }
+  $('#pos-queue').addEventListener('click', async e => {
+    if (e.target.closest('#offq-sync')) { if (!navigator.onLine) return K.toast('Belum ada koneksi.', true); return PosQueue.sync(); }
+    const r = e.target.closest('[data-offq-retry]'), d = e.target.closest('[data-offq-drop]');
+    if (r) PosQueue.retry(r.dataset.offqRetry);
+    if (d && confirm('Buang pesanan ini dari antrean? Pesanan tidak akan tercatat di sistem.')) PosQueue.discard(d.dataset.offqDrop);
+  });
+
   function err(msg) { const e = $('#pos-err'); e.textContent = msg || ''; e.hidden = !msg; }
 
   function branches() {
@@ -58,8 +90,16 @@
     if (!branch) { $('#pos-items').innerHTML = '<p class="muted">Belum ada cabang.</p>'; return; }
     try {
       const [m, cfg] = await Promise.all([fetch('/api/menu?cabang=' + encodeURIComponent(branch)).then(r => r.json()), fetch('/api/config').then(r => r.json())]);
-      menu = m; taxPercent = Number(cfg.taxPercent) || 0;
-    } catch { $('#pos-items').innerHTML = '<p class="muted">Menu tidak dapat dimuat. Coba lagi.</p>'; return; }
+      menu = m; taxPercent = Number(cfg.taxPercent) || 0; types = cfg.types || {};
+      if (window.PosQueue) PosQueue.saveMenu(branch, { menu, taxPercent, types });
+      offlineMode = false;
+    } catch (e) {
+      // Tanpa koneksi: pakai menu terakhir yang tersimpan di perangkat ini.
+      const c = window.PosQueue && PosQueue.loadMenu(branch);
+      if (!c || !c.menu) { $('#pos-items').innerHTML = '<p class="muted">Menu tidak dapat dimuat. Coba lagi.</p>'; return; }
+      menu = c.menu; taxPercent = c.taxPercent || 0; types = c.types || {}; offlineMode = true;
+    }
+    paintOffline();
     // Buang baris yang menunya sudah habis atau melebihi sisa
     cart = cart.filter(l => { const m = menu.find(x => x.id === l.m.id); if (!m || !m.available) return false; l.m = m; return true; });
     render();
@@ -171,7 +211,7 @@
   $('#pos-promo').addEventListener('input', e => { e.target.value = e.target.value.toUpperCase().replace(/\s+/g, ''); promoMsg(''); });
 
   function reset() {
-    cart = []; $('#pos-name').value = $('#pos-table').value = $('#pos-received').value = ''; err('');
+    cart = []; $('#pos-addr').value = $('#pos-phone').value = ''; $('#pos-name').value = $('#pos-table').value = $('#pos-received').value = ''; err('');
     promo = null; quoteSeq++; $('#pos-promo').value = ''; paintPromo(); promoMsg('');
     render();
   }
@@ -179,15 +219,28 @@
     if (busy || !cart.length) return;
     busy = true; renderPay(); err('');
     const cash = pay === 'cash', raw = $('#pos-received').value.trim();
+    const body = {
+      branch, payment: pay, promo: promo ? promo.code : '', ...(cash && raw !== '' ? { cashReceived: Number(raw) } : {}),
+      type: $('#pos-type').value,
+      customer: { name: $('#pos-name').value.trim(), table: $('#pos-table').value.trim(), address: $('#pos-addr').value.trim(), phone: $('#pos-phone').value.trim() },
+      items: cart.map(l => ({ id: l.m.id, qty: l.qty, note: l.note, sel: l.sel }))
+    };
+    // Catat di perangkat bila tidak ada koneksi (hanya tunai, tanpa promo).
+    const queueIt = () => {
+      const t = total(), got = raw === '' ? t : Number(raw);
+      const code = 'OFF-' + String((PosQueue.list().length + 1)).padStart(2, '0');
+      PosQueue.add({ ...body, promo: '', expectedTotal: t, offlineBy: K.me().name }, { code, total: t, summary: cart.map(l => `${l.qty}× ${l.m.name}`).join(', ').slice(0, 80) });
+      const box = $('#pos-result');
+      box.innerHTML = `<strong>Tersimpan offline (${esc(code)}).</strong><p>${got > t ? `Kembalian ${rp(got - t)}. ` : ''}Pesanan dikirim ke dapur otomatis begitu internet kembali.</p><button class="btn small" type="button" id="pos-new">Pesanan baru</button>`;
+      box.hidden = false; reset(); K.toast('Pesanan disimpan di perangkat ini.');
+    };
+    if (window.PosQueue && isOffline()) {
+      if (!cash) { err('Saat offline hanya bisa tunai.'); busy = false; renderPay(); return; }
+      if (promo) dropPromo();
+      queueIt(); busy = false; renderPay(); return;
+    }
     try {
-      const o = await API('/orders', {
-        method: 'POST',
-        body: {
-          branch, payment: pay, promo: promo ? promo.code : '', ...(cash && raw !== '' ? { cashReceived: Number(raw) } : {}),
-          customer: { name: $('#pos-name').value.trim(), table: $('#pos-table').value.trim() },
-          items: cart.map(l => ({ id: l.m.id, qty: l.qty, note: l.note, sel: l.sel }))
-        }
-      });
+      const o = await API('/orders', { method: 'POST', body });
       const code = o.id.slice(-6);
       const box = $('#pos-result');
       box.innerHTML = cash
@@ -196,10 +249,17 @@
       box.hidden = false;
       reset(); K.loadOrders(); load();
       K.toast(cash ? 'Pesanan tunai tercatat.' : 'Pesanan QRIS dibuat.');
-    } catch (ex) { err(ex.message); load(); }
+    } catch (ex) {
+      if (window.PosQueue && PosQueue.isNet(ex) && cash) { offlineMode = true; paintOffline(); queueIt(); }
+      else err(ex.message);
+      load();
+    }
     finally { busy = false; renderPay(); }
   });
   $('#pos-result').addEventListener('click', e => { if (e.target.closest('#pos-new')) { $('#pos-result').hidden = true; $('#pos-search').focus(); } });
 
-  window.addEventListener('admin:tab', e => { if (e.detail === 'manual') { if (!ready) { ready = true; render(); } load(); } });
+  window.addEventListener('admin:tab', e => { if (e.detail === 'manual') { if (!ready) { ready = true; render(); } load(); paintQueue(); } });
+  window.addEventListener('admin:ready', paintQueue);
 })();
+
+(function () { var t = document.getElementById('pos-type'); if (t) t.addEventListener('change', function () { document.getElementById('pos-addr-wrap').hidden = t.value !== 'delivery'; document.querySelectorAll('#pos-received').forEach(function (i) { i.dispatchEvent(new Event('input')); }); }); })();

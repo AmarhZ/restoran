@@ -25,7 +25,8 @@
     var L = [];
     L.push('*' + (shop || 'Warung Senja') + '*' + (o.branch ? ' (' + o.branch.name + ')' : ''));
     L.push('Struk pesanan ' + o.id.slice(-6) + (o.no ? ', antrean ' + o.no : ''));
-    L.push((o.customer.table ? 'Meja ' + o.customer.table + ', ' : '') + 'atas nama ' + o.customer.name);
+    L.push((o.type === 'delivery' ? 'Diantar, ' : o.type === 'pickup' ? 'Ambil sendiri, ' : o.customer.table ? 'Meja ' + o.customer.table + ', ' : '') + 'atas nama ' + o.customer.name);
+    if (o.type === 'delivery' && o.customer.address) L.push('Alamat: ' + o.customer.address);
     L.push('');
     o.items.forEach(function (i) {
       var opt = i.options && i.options.length ? ' (' + i.options.map(function (x) { return x.name; }).join(', ') + ')' : '';
@@ -34,6 +35,7 @@
     L.push('');
     L.push('Subtotal: ' + rp(o.subtotal));
     if (o.discount > 0) L.push('Diskon' + (o.promo ? ' ' + o.promo : '') + ': -' + rp(o.discount));
+    if (o.fee > 0) L.push('Ongkos kirim: ' + rp(o.fee));
     if (o.tax > 0) L.push('Pajak ' + o.taxPercent + '%: ' + rp(o.tax));
     L.push('*Total: ' + rp(o.total) + '*');
     L.push('Status: ' + (STATUS[o.status] || o.status));

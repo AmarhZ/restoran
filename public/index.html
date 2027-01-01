@@ -32,6 +32,7 @@
           <a href="#menu" aria-current="true">Menu</a>
           <a href="#info">Info restoran</a>
           <a href="#" id="nav-order" hidden>Pesanan saya</a>
+          <a href="/reservasi.html" id="nav-resv" hidden>Reservasi</a>
         </nav>
         <button class="cart-top" id="open-cart" type="button" aria-haspopup="dialog">Pesanan <span class="count" id="cart-count">0</span></button>
         <button class="theme-btn" type="button" data-theme-toggle></button>
@@ -126,14 +127,24 @@
           <label class="field"><span>Nama pemesan</span>
             <input id="f-name" name="name" type="text" maxlength="60" autocomplete="name" required placeholder="Contoh: Budi">
           </label>
+          <fieldset class="otype" id="otype" hidden>
+            <legend>Cara menerima pesanan</legend>
+            <label><input type="radio" name="otype" value="dine" checked><span>Makan di tempat</span></label>
+            <label id="ot-pickup" hidden><input type="radio" name="otype" value="pickup"><span>Ambil sendiri</span></label>
+            <label id="ot-delivery" hidden><input type="radio" name="otype" value="delivery"><span>Diantar</span></label>
+          </fieldset>
+          <p class="hint" id="ot-note" hidden></p>
           <div class="field-row">
-            <label class="field"><span>No. HP (opsional)</span>
+            <label class="field"><span id="f-phone-lbl">No. HP (opsional)</span>
               <input id="f-phone" name="phone" type="tel" maxlength="20" autocomplete="tel" inputmode="tel" placeholder="08xxxxxxxxxx">
             </label>
-            <label class="field"><span>No. meja</span>
+            <label class="field" id="f-table-wrap"><span>No. meja</span>
               <input id="f-table" name="table" type="text" maxlength="10" placeholder="12">
             </label>
           </div>
+          <label class="field" id="f-addr-wrap" hidden><span>Alamat antar</span>
+            <textarea id="f-addr" name="address" maxlength="200" rows="2" autocomplete="street-address" placeholder="Jalan, nomor, patokan"></textarea>
+          </label>
 
           <div class="promo" id="promo-box">
             <label class="field" for="f-promo"><span>Kode promo (opsional)</span></label>
@@ -148,6 +159,7 @@
             <h3>Ringkasan pembayaran</h3>
             <div class="sum"><span>Subtotal</span><span id="sum-sub">Rp0</span></div>
             <div class="sum disc" id="sum-disc-row" hidden><span id="sum-disc-lbl">Diskon</span><span id="sum-disc">-Rp0</span></div>
+            <div class="sum" id="sum-fee-row" hidden><span>Ongkos kirim</span><span id="sum-fee">Rp0</span></div>
             <div class="sum" id="sum-tax-row"><span id="sum-tax-lbl">Pajak</span><span id="sum-tax">Rp0</span></div>
             <div class="sum total"><span>Total pembayaran</span><span id="sum-total">Rp0</span></div>
 
@@ -209,6 +221,7 @@
   <div class="toast" id="toast" role="status" aria-live="polite"></div>
 
   <script src="/js/pwa.js"></script>
+  <script src="/js/i18n.js"></script>
   <script src="/js/assist.js"></script>
   <script src="/js/app.js"></script>
 </body>

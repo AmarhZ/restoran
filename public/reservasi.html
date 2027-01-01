@@ -1,0 +1,38 @@
+<!doctype html>
+<html lang="id">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <title>Reservasi meja | Warung Senja</title>
+  <meta name="description" content="Pesan meja di Warung Senja: pilih tanggal, jam, dan jumlah orang.">
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link href="https://fonts.googleapis.com/css2?family=Outfit:wght@400;500;600;700&display=swap" rel="stylesheet">
+  <link rel="manifest" href="/manifest.webmanifest">
+  <meta name="theme-color" content="#12151c">
+  <link rel="apple-touch-icon" href="/img/apple-touch-icon.png">
+  <link rel="stylesheet" href="/css/site.css">
+  <link rel="stylesheet" href="/css/bold.css">
+  <link rel="stylesheet" href="/css/bento.css">
+  <script src="/js/theme.js"></script>
+  <script defer src="/js/bg.js"></script>
+</head>
+<body>
+  <header class="site-header">
+    <div class="wrap">
+      <a class="brand" href="/"><span class="mark" aria-hidden="true"></span><span id="brand-name">Warung Senja</span></a>
+      <a class="nav" style="text-decoration:none;font-weight:700" href="/">Kembali ke menu</a>
+      <button class="theme-btn" type="button" data-theme-toggle></button>
+    </div>
+  </header>
+
+  <main class="pay-page">
+    <div class="wrap resv" id="root"><p class="muted">Memuat…</p></div>
+  </main>
+
+  <div class="toast" id="toast" role="status" aria-live="polite"></div>
+  <script src="/js/pwa.js"></script>
+  <script src="/js/i18n.js"></script>
+  <script src="/js/reservasi.js"></script>
+</body>
+</html>

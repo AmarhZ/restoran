@@ -217,7 +217,7 @@
         <div class="order-top">
           <div>
             <div class="order-code">${esc(o.id.slice(-6))}</div>
-            <div class="order-meta">${o.no ? `<strong>Antrean ${o.no}</strong> · ` : ''}${esc(o.customer.name)}${o.customer.table ? ` · Meja ${esc(o.customer.table)}` : ''}${o.phone ? ` · ${esc(o.phone)}` : ''}</div>
+            <div class="order-meta">${o.no ? `<strong>Antrean ${o.no}</strong> · ` : ''}${esc(o.customer.name)}${o.type === 'delivery' ? ' · <strong>Diantar</strong>' : o.type === 'pickup' ? ' · <strong>Ambil sendiri</strong>' : ''}${o.customer.table ? ` · Meja ${esc(o.customer.table)}` : ''}${o.phone ? ` · ${esc(o.phone)}` : ''}</div>${o.type === 'delivery' && o.customer.address ? `<div class="order-meta">Alamat: ${esc(o.customer.address)}</div>` : ''}
             <div class="order-meta">${o.branch ? `<strong>${esc(o.branch.name)}</strong> · ` : ''}${esc(timeFmt(o.createdAt))} · ${o.payment.method === 'cash' ? 'Tunai' : 'QRIS'}${o.source === 'kasir' ? ` · manual oleh ${esc(o.createdBy)}` : ''}${o.confirmedBy && o.confirmedBy !== o.createdBy ? ` · dikonfirmasi ${esc(o.confirmedBy)}` : ''}</div>
           </div>
           <span class="pill ${esc(o.status)}">${esc(STATUS_LABEL[o.status] || o.status)}</span>
@@ -344,10 +344,13 @@
     const sb = stockBranch();
     const left = leftOf(sb, m.id);
     const soldIn = branches.filter(b => (b.soldOut || []).includes(m.id));
-    const on = (br ? (m.available && !(br.soldOut || []).includes(m.id)) : m.available) && left !== 0;
+    const on = (br ? (m.available && !(br.soldOut || []).includes(m.id)) : m.available) && left !== 0 && !m.soldToday;
     const tags = (m.options && m.options.length ? `<span class="tag">${m.options.length} grup pilihan</span>` : '') +
       (!br && soldIn.length ? `<span class="tag bad">Habis di ${soldIn.length} cabang</span>` : '') +
       (br && !m.available ? '<span class="tag bad">Nonaktif di semua cabang</span>' : '') +
+      (m.schedule ? `<span class="tag">Jam ${esc(schedText(m))}</span>` : '') +
+      (m.prices && m.prices.length ? `<span class="tag${m.priceNow !== m.price ? ' warn' : ''}">${m.priceNow !== m.price ? 'Harga jam ini ' + rp(m.priceNow) : m.prices.length + ' harga jam'}</span>` : '') +
+      (m.soldToday ? '<span class="tag bad">Habis hari ini</span>' : '') +
       (left === 0 ? '<span class="tag bad">Stok habis, isi sisa porsi untuk membuka</span>' : left !== null && left <= 5 ? `<span class="tag warn">Sisa ${left}</span>` : '');
     return { on, left, tags, lock: (br && !m.available) || left === 0 };
   }
@@ -477,6 +480,39 @@
   });
   $('#m-photo-adjust').addEventListener('click', () => { if (photoUrl) openCrop(photoUrl, false); });
   $('#m-photo-del').addEventListener('click', () => { photoId = ''; photoUrl = ''; renderPhoto(); });
+  // ---- Jadwal menu dan harga ----
+  const DAYS = ['Min', 'Sen', 'Sel', 'Rab', 'Kam', 'Jum', 'Sab'];
+  let priceRules = [];
+  const dayChips = (id, sel) => DAYS.map((d, i) => `<label class="chip-check"><input type="checkbox" data-day="${i}" ${(!sel.length || sel.includes(i)) ? 'checked' : ''}><span>${d}</span></label>`).join('');
+  const readDays = el => { const v = $$('[data-day]', el).filter(x => x.checked).map(x => Number(x.dataset.day)); return v.length === 7 ? [] : v; };
+  function renderPrices() {
+    $('#m-prices').innerHTML = priceRules.map((r, i) => `<div class="price-rule" data-pr="${i}"><div class="days">${dayChips('', r.days || [])}</div><div class="grid3"><label class="field"><span>Mulai</span><input type="time" data-f="from" value="${esc(r.from)}"></label><label class="field"><span>Selesai</span><input type="time" data-f="to" value="${esc(r.to)}"></label><label class="field"><span>Harga (Rp)</span><input type="number" data-f="price" min="0" max="10000000" step="500" value="${r.price ?? ''}"></label></div><button class="btn small danger" type="button" data-pr-del="${i}">Hapus aturan</button></div>`).join('');
+  }
+  function syncPriceRules() {
+    priceRules = $$('[data-pr]').map(el => ({ days: readDays(el), from: $('[data-f=from]', el).value, to: $('[data-f=to]', el).value, price: $('[data-f=price]', el).value === '' ? NaN : Number($('[data-f=price]', el).value) }));
+  }
+  $('#m-price-add').addEventListener('click', () => { syncPriceRules(); if (priceRules.length >= 6) return toast('Maksimal 6 aturan harga.', true); priceRules.push({ days: [], from: '16:00', to: '18:00', price: '' }); renderPrices(); });
+  $('#m-prices').addEventListener('click', e => { const d = e.target.closest('[data-pr-del]'); if (!d) return; syncPriceRules(); priceRules.splice(Number(d.dataset.prDel), 1); renderPrices(); });
+  $('#m-sc-on').addEventListener('change', e => { $('#m-sc-fields').hidden = !e.target.checked; });
+  function fillSchedule(m) {
+    const sc = m && m.schedule;
+    $('#m-sc-on').checked = !!sc; $('#m-sc-fields').hidden = !sc;
+    $('#m-sc-days').innerHTML = dayChips('', sc ? sc.days : []);
+    $('#m-sc-from').value = sc ? sc.from : '06:00'; $('#m-sc-to').value = sc ? sc.to : '10:00';
+    priceRules = m && m.prices ? JSON.parse(JSON.stringify(m.prices)) : [];
+    renderPrices();
+    $('#m-today').checked = !!(m && m.soldToday);
+    $('#m-sched-box').open = !!(sc || priceRules.length || (m && m.soldToday));
+  }
+  function readSchedule() {
+    syncPriceRules();
+    return {
+      schedule: $('#m-sc-on').checked ? { days: readDays($('#m-sc-days')), from: $('#m-sc-from').value, to: $('#m-sc-to').value } : null,
+      prices: priceRules, soldToday: $('#m-today').checked
+    };
+  }
+  const schedText = m => m.schedule ? `${m.schedule.days.length ? m.schedule.days.map(d => DAYS[d]).join(', ') : 'Setiap hari'} ${m.schedule.from.replace(':', '.')} – ${m.schedule.to.replace(':', '.')}` : '';
+
   function openMenuDialog(m) {
     editingId = m ? m.id : null;
     $('#menu-dialog-title').textContent = m ? 'Ubah menu' : 'Tambah menu';
@@ -493,6 +529,7 @@
     renderOpts();
     $('#m-daily').value = m && m.dailyStock ? m.dailyStock : '';
     $('#m-avail').checked = m ? !!m.available : true;
+    fillSchedule(m);
     $('#menu-err').hidden = true;
     dlg.showModal();
     $('#m-name').focus();
@@ -504,7 +541,7 @@
     const body = {
       name: $('#m-name').value, desc: $('#m-desc').value, category: $('#m-cat').value,
       price: Number($('#m-price').value), emoji: $('#m-emoji').value, image: photoId,
-      available: $('#m-avail').checked,
+      available: $('#m-avail').checked, ...readSchedule(),
       dailyStock: $('#m-daily').value.trim() === '' ? null : Number($('#m-daily').value),
       options: opts.filter(g => g.name.trim() || g.choices.some(c => c.name.trim())).map(g => ({ ...g, choices: g.choices.filter(c => c.name.trim() || c.price) }))
     };
@@ -679,7 +716,9 @@
     $('#s-open').checked = s.open;
     $('#s-name-in').value = s.name; $('#s-tagline').value = s.tagline || '';
     $('#s-tax').value = s.taxPercent;
-    $('#s-prep').value = s.prepMinutes; $('#s-prep-per').value = s.prepPerOrder; $('#s-tables').value = s.tableCount;
+    $('#s-prep').value = s.prepMinutes; $('#s-prep-per').value = s.prepPerOrder; $('#s-tables').value = s.tableCount; $('#s-tz').value = s.tz || 'Asia/Jakarta';
+    $('#s-resv').checked = !!s.resvOn; $('#s-resv-auto').checked = !!s.resvAuto; $('#s-rseats').value = s.resvSeats; $('#s-rdur').value = s.resvDuration; $('#s-rmax').value = s.resvMaxParty; $('#s-rdays').value = s.resvDays; $('#s-rlead').value = s.resvLead; $('#s-rstep').value = s.resvStep; $('#s-rfrom').value = s.resvFrom; $('#s-rto').value = s.resvTo;
+    $('#s-pickup').checked = !!s.pickupOn; $('#s-delivery').checked = !!s.deliveryOn; $('#s-dfee').value = s.deliveryFee || 0; $('#s-dmin').value = s.deliveryMin || 0; $('#s-dfree').value = s.deliveryFreeAbove || 0; $('#s-dnote').value = s.deliveryNote || '';
     $('#s-name').textContent = s.name;
     document.title = `Admin | ${s.name}`;
     $('#s-merchant').value = s.qrisMerchant || '';
@@ -696,7 +735,9 @@
           open: $('#s-open').checked,
           name: $('#s-name-in').value, tagline: $('#s-tagline').value,
           taxPercent: Number($('#s-tax').value),
-          prepMinutes: Number($('#s-prep').value), prepPerOrder: Number($('#s-prep-per').value), tableCount: Number($('#s-tables').value),
+          prepMinutes: Number($('#s-prep').value), prepPerOrder: Number($('#s-prep-per').value), tableCount: Number($('#s-tables').value), tz: $('#s-tz').value,
+          resvOn: $('#s-resv').checked, resvAuto: $('#s-resv-auto').checked, resvSeats: Number($('#s-rseats').value), resvDuration: Number($('#s-rdur').value), resvMaxParty: Number($('#s-rmax').value), resvDays: Number($('#s-rdays').value), resvLead: Number($('#s-rlead').value), resvStep: Number($('#s-rstep').value), resvFrom: $('#s-rfrom').value, resvTo: $('#s-rto').value,
+          pickupOn: $('#s-pickup').checked, deliveryOn: $('#s-delivery').checked, deliveryFee: Number($('#s-dfee').value || 0), deliveryMin: Number($('#s-dmin').value || 0), deliveryFreeAbove: Number($('#s-dfree').value || 0), deliveryNote: $('#s-dnote').value,
           qrisMerchant: $('#s-merchant').value, qrisDynamic: $('#s-dynamic').checked
         }
       });

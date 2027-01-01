@@ -246,7 +246,7 @@ test('laporan memuat total diskon dan CSV memuat kolom diskon serta kode promo',
   assert.ok(rep.totals.discount >= o.discount);
   const csv = (await s.api('/api/admin/report.csv', { token: owner })).text;
   const [head, ...lines] = csv.replace(/^\uFEFF/, '').trim().split(/\r?\n/);
-  assert.match(head, /Diskon.*Kode promo$/);
+  assert.match(head, /Diskon.*Kode promo,Tipe,Ongkir$/);
   assert.ok(lines.some(l => l.includes('LAPOR')));
 });
 

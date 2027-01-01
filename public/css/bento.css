@@ -299,3 +299,45 @@ body::before { content: ""; position: fixed; inset: 0; z-index: -1; pointer-even
 
 /* Biarkan hiasan latar terlihat */
 .page { background: transparent; }
+
+/* Harga menurut jam */
+.dish-price .was { color: var(--muted, #8a90a0); font-weight: 400; font-size: .85em; margin-right: 4px; }
+.dish-hours { display: block; font-size: .78rem; font-weight: 500; opacity: .75; }
+
+/* Cara menerima pesanan */
+.otype { border: 0; padding: 0; margin: 0 0 12px; display: flex; flex-wrap: wrap; gap: 8px; }
+.otype legend { font-weight: 600; font-size: .86rem; margin-bottom: 8px; padding: 0; }
+.otype label { position: relative; }
+.otype input { position: absolute; opacity: 0; inset: 0; cursor: pointer; }
+.otype span { display: inline-flex; align-items: center; min-height: 44px; padding: 0 14px; border: 1px solid var(--line, rgba(128,128,128,.35)); border-radius: 999px; font-weight: 600; font-size: .9rem; }
+.otype input:checked + span { background: var(--ink); color: var(--bg); border-color: var(--ink); }
+.otype input:focus-visible + span { outline: 2px solid var(--ink); outline-offset: 2px; }
+.field textarea { width: 100%; font: inherit; }
+
+/* Reservasi */
+.resv { max-width: 560px; }
+.resv .panel { padding: 22px; }
+.resv h1 { font-size: 1.6rem; margin: 0 0 6px; }
+.resv .slots { display: flex; flex-wrap: wrap; gap: 8px; }
+.slot { position: relative; }
+.slot input { position: absolute; opacity: 0; inset: 0; cursor: pointer; }
+.slot span { display: inline-flex; align-items: center; justify-content: center; min-width: 64px; min-height: 44px; padding: 0 12px; border: 1px solid rgba(128,128,128,.35); border-radius: 10px; font-weight: 600; font-variant-numeric: tabular-nums; }
+.slot input:checked + span { background: var(--ink); color: var(--bg); border-color: var(--ink); }
+.slot input:disabled + span { opacity: .35; text-decoration: line-through; }
+.slot input:focus-visible + span { outline: 2px solid var(--ink); outline-offset: 2px; }
+.resv-code { font-size: 2.4rem; letter-spacing: .12em; margin: 2px 0 10px; font-variant-numeric: tabular-nums; }
+.resv-dl { display: grid; grid-template-columns: 1fr 1fr; gap: 12px 16px; margin: 16px 0; }
+.resv-dl dt { font-size: .78rem; opacity: .65; }
+.resv-dl dd { margin: 2px 0 0; font-weight: 600; }
+.resv-acts { display: flex; flex-wrap: wrap; gap: 8px; }
+.resv-acts .btn, .resv #r-go { min-height: 44px; }
+
+.resv .pill { display: inline-block; padding: 4px 12px; border-radius: 999px; font-weight: 600; font-size: .85rem; border: 1px solid rgba(128,128,128,.4); }
+.resv .pill.confirmed, .resv .pill.seated { border-color: var(--ok, #3a9a5b); color: var(--ok, #3a9a5b); }
+.resv .pill.cancelled, .resv .pill.noshow { opacity: .7; }
+
+.lang-btn { min-width: 44px; font-weight: 700; font-size: .8rem; letter-spacing: .04em; }
+
+/* Header sempit: chip cabang boleh menyusut agar tombol bahasa muat */
+.top .loc-chip { min-width: 0; flex-shrink: 1; }
+.top .loc-chip span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; min-width: 0; }

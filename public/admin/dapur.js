@@ -73,7 +73,7 @@
   function ticket(o, ln, fresh) {
     return `<article class="tk${fresh ? ' baru' : ''}" data-id="${esc(o.id)}" aria-label="Pesanan ${esc(o.code)}">
       <div class="tk-head">
-        ${o.table ? `<div class="tk-table">Meja ${esc(o.table)}</div>` : '<div class="tk-table none">Tanpa meja</div>'}
+        ${o.type === 'delivery' ? '<div class="tk-table">ANTAR</div>' : o.type === 'pickup' ? '<div class="tk-table">AMBIL</div>' : o.table ? `<div class="tk-table">Meja ${esc(o.table)}</div>` : '<div class="tk-table none">Tanpa meja</div>'}
         <div class="tk-meta"><b>${esc(o.code)}</b>${age(o)}</div>
       </div>
       <p class="tk-sub">${esc(o.name)}${branch === 'all' && o.branch && (info && info.branches.length > 1) ? ' · ' + esc(o.branch.name) : ''}</p>

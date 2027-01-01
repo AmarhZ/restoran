@@ -160,6 +160,15 @@ Dipelajari dari sistem pesan QR dan kasir yang umum dipakai (ChowNow, Toast, Maj
 
 Data baru (promo, panggilan, shift) disimpan di `settings` sehingga ikut cadangan dan pemulihan.
 
+## Fitur tambahan (jadwal, antar, reservasi, cloud, offline, bahasa)
+
+- **Jadwal menu dan harga.** Di dialog menu, bagian "Jadwal tampil dan harga menurut jam": batasi menu ke hari dan jam tertentu (mis. sarapan 06.00 – 10.00, boleh lewat tengah malam), tambah hingga 6 harga khusus menurut jam (happy hour), atau tandai "habis untuk hari ini saja" (otomatis tersedia lagi besok). Waktu mengikuti zona waktu di Pengaturan (`tz`, bawaan Asia/Jakarta). Harga dan ketersediaan selalu dihitung server; halaman pelanggan memuat ulang menu tiap menit.
+- **Ambil sendiri dan antar.** Aktifkan di Pengaturan > Ambil sendiri dan antar. Antar butuh nomor HP dan alamat, punya ongkir tetap, minimal pesanan, dan gratis ongkir di atas batas tertentu. Ongkir ditambahkan setelah pajak. Pesan manual kasir juga punya jenis pesanan. Layar dapur menampilkan ANTAR atau AMBIL tanpa alamat pelanggan.
+- **Reservasi meja.** Halaman `/reservasi.html` (tautan "Reservasi" muncul bila dibuka di Pengaturan). Kapasitas kursi dihitung per cabang dan dijaga server, dengan lama duduk, selang jam, batas waktu minimal, dan maksimal 3 reservasi aktif per nomor HP. Admin dan kasir mengelola di tab Reservasi (konfirmasi, sudah duduk, tidak datang, batal). Konfirmasi otomatis bisa dinyalakan.
+- **Cadangan ke penyimpanan luar.** Pengaturan > Cadangan ke penyimpanan luar (khusus Admin). Tujuan: WebDAV (Nextcloud, Synology), S3 (AWS, Cloudflare R2, Backblaze, MinIO), atau webhook (Apps Script, Zapier, Make, n8n untuk diteruskan ke Google Drive atau email). Setiap hari setelah jam yang dipilih dikirim cadangan dan CSV penjualan kemarin. Kunci dan kata sandi disimpan di server, tidak pernah dikembalikan lewat API, dan tidak ikut dalam berkas cadangan yang diunggah atau diunduh; setelah memulihkan ke server baru, isi ulang. Hanya alamat https (atau localhost untuk uji) dan bukan jaringan internal. Email langsung lewat SMTP tidak tersedia; pakai webhook bila perlu email.
+- **Mode offline kasir.** Saat internet putus, tab Pesan manual tetap bisa mencatat pesanan tunai (menu terakhir disimpan di perangkat). Pesanan menunggu di perangkat dan dikirim otomatis saat online, sekali saja berkat `clientId`. Jam transaksi memakai jam kasir (maks. 48 jam), stok yang sudah habis tidak menolak pesanan yang sudah dilayani, dan selisih harga atau uang kurang dicatat di log aktivitas. QRIS dan kode promo butuh koneksi. Tampilan admin disimpan di cache sehingga halaman bisa dimuat ulang offline (sesi masuk tetap diperlukan; data tidak disimpan di cache). Pesanan yang ditolak server tetap terlihat di daftar dengan tombol Coba lagi atau Buang.
+- **Dua bahasa.** Tombol ID/EN di header halaman pelanggan, bayar, dan reservasi. Teks sumber tetap bahasa Indonesia; `public/js/i18n.js` menerjemahkan teks yang tampil, termasuk yang dibuat skrip. Teks yang belum ada di kamus tetap bahasa Indonesia. Nama menu dan isi dari restoran tidak diterjemahkan. Panel admin tetap bahasa Indonesia.
+
 ## Laporan, CSV, dan tiket dapur
 
 - Tab **Laporan**: pendapatan, jumlah pesanan, rata-rata, grafik harian, perbandingan cabang, dan menu terlaris
@@ -221,9 +230,9 @@ sudah berubah sendiri.
 
 ## Tes otomatis
 
-`npm test` menjalankan 82 tes (Node bawaan, tanpa dependensi): QRIS dinamis, harga dan validasi opsi menu, stok per cabang,
+`npm test` menjalankan 122 tes (Node bawaan, tanpa dependensi): QRIS dinamis, harga dan validasi opsi menu, stok per cabang,
 alur status, laporan dan CSV, SSE, penyimpanan (SQLite dan JSON, pindahan db.json, restart), cadangan dan pemulihan,
-batas izin layar dapur, peran admin, kasir, gudang, dan koki (izin, cabang, pencabutan sesi, pesan manual, log aktivitas, pemantauan pengguna), stok per menu (menahan, mengembalikan, kedaluwarsa), notifikasi push (tanda tangan VAPID, penolakan endpoint asing, penghapusan langganan), serta kode promo, nomor antrean dan estimasi, panggilan pelayan, dan shift kasir. Tiap tes memakai server dan folder data sementara. Batas pesanan per menit bisa diatur
+batas izin layar dapur, peran admin, kasir, gudang, dan koki (izin, cabang, pencabutan sesi, pesan manual, log aktivitas, pemantauan pengguna), stok per menu (menahan, mengembalikan, kedaluwarsa), notifikasi push (tanda tangan VAPID, penolakan endpoint asing, penghapusan langganan), serta kode promo, nomor antrean dan estimasi, panggilan pelayan, dan shift kasir, jadwal menu dan harga, tipe pesanan, reservasi, cadangan cloud (termasuk tanda tangan SigV4 terhadap contoh resmi AWS), antrean offline, dan kamus terjemahan. Tiap tes memakai server dan folder data sementara. Batas pesanan per menit bisa diatur
 lewat `ORDER_RATE_PER_MIN` (bawaan 10 per IP).
 
 ## Foto menu

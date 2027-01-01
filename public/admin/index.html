@@ -11,6 +11,7 @@
   <link rel="stylesheet" href="/admin/admin.css">
   <link rel="stylesheet" href="/admin/bento.css">
   <script src="/js/theme.js"></script>
+  <script src="/js/pwa.js"></script>
   <script defer src="/js/bg.js"></script>
 </head>
 <body>
@@ -47,6 +48,7 @@
         <button data-tab="orders" aria-current="page" data-roles="owner cashier">Pesanan <span class="badge" id="orders-badge" hidden>0</span></button>
         <button data-tab="manual" data-roles="owner cashier">Pesan manual</button>
         <button data-tab="tables" data-roles="owner cashier">Meja <span class="badge" id="tables-badge" hidden>0</span></button>
+        <button data-tab="resv" data-roles="owner cashier">Reservasi <span class="badge" id="resv-badge" hidden>0</span></button>
         <button data-tab="shift" data-roles="owner cashier">Shift kasir</button>
         <button data-tab="menu" data-roles="owner warehouse" id="nav-menu">Menu</button>
         <button data-tab="branches" data-roles="owner">Cabang</button>
@@ -101,6 +103,8 @@
 
       <!-- Pesan manual (kasir) -->
       <section id="tab-manual" class="tab" hidden>
+        <div id="pos-off" class="notice bad" role="status" hidden></div>
+        <div id="pos-queue" class="panel" hidden></div>
         <header class="page-head">
           <div><h1>Pesan manual</h1><p class="muted">Untuk pelanggan yang memesan langsung di kasir. Tunai langsung lunas, QRIS menunggu konfirmasi.</p></div>
           <div class="head-tools"><label class="field inline" id="pos-branch-wrap" hidden><span class="sr-only">Cabang</span><select id="pos-branch" aria-label="Cabang pesanan"></select></label></div>
@@ -123,6 +127,9 @@
             <div class="grid2">
               <label class="field"><span>Nama pelanggan</span><input id="pos-name" maxlength="60" placeholder="Boleh kosong"></label>
               <label class="field"><span>Meja</span><input id="pos-table" maxlength="10" placeholder="Atau bawa pulang"></label>
+              <label class="field"><span>Jenis pesanan</span><select id="pos-type"><option value="dine">Makan di tempat</option><option value="pickup">Ambil sendiri</option><option value="delivery">Diantar</option></select></label>
+              <label class="field"><span>No. HP</span><input id="pos-phone" type="tel" maxlength="20" placeholder="Opsional"></label>
+              <label class="field" id="pos-addr-wrap" hidden><span>Alamat antar</span><input id="pos-addr" maxlength="200" placeholder="Jalan, nomor, patokan"></label>
             </div>
             <fieldset class="pay-choice">
               <legend>Pembayaran</legend>
@@ -153,6 +160,12 @@
       </section>
 
       <!-- Buka tutup kasir -->
+      <section id="tab-resv" class="tab" data-roles="owner cashier" hidden>
+        <div class="page-head"><div><h1>Reservasi</h1><p class="muted">Konfirmasi, tandai sudah duduk, atau tidak datang. Kursi yang ditahan mengikuti status.</p></div>
+          <div class="head-tools"><label class="field inline"><span class="sr-only">Cabang</span><select id="rv-branch" aria-label="Cabang"></select></label><label class="field inline"><span class="sr-only">Tanggal</span><input type="date" id="rv-date" aria-label="Tanggal"></label><button class="btn" id="rv-today" type="button">Hari ini</button></div></div>
+        <div id="rv-list"></div>
+      </section>
+
       <section id="tab-shift" class="tab" data-roles="owner cashier" hidden>
         <header class="page-head">
           <div><h1>Shift kasir</h1><p class="muted">Catat modal awal laci kasir saat buka, lalu cocokkan dengan uang yang dihitung saat tutup.</p></div>
@@ -254,6 +267,53 @@
             <label class="check"><input type="checkbox" id="s-open"> Restoran buka (menerima pesanan di semua cabang)</label>
           </div>
 
+          <div class="panel" data-roles="owner" id="cloud-panel">
+            <h2>Cadangan ke penyimpanan luar</h2>
+            <p class="muted">Setiap hari setelah jam yang dipilih, cadangan data dan laporan penjualan kemarin (CSV) dikirim ke tujuan di bawah. Kunci dan kata sandi disimpan di server dan tidak pernah ditampilkan lagi.</p>
+            <label class="check"><input type="checkbox" id="cl-on"> Aktifkan pengiriman harian</label>
+            <div class="grid2">
+              <label class="field"><span>Jenis tujuan</span><select id="cl-kind"><option value="webdav">WebDAV (Nextcloud, Synology)</option><option value="s3">S3 (AWS, Cloudflare R2, Backblaze)</option><option value="webhook">Webhook (Apps Script, Zapier, Make)</option></select></label>
+              <label class="field"><span id="cl-url-lbl">Alamat</span><input id="cl-url" maxlength="300" placeholder="https://"></label>
+              <label class="field" id="cl-user-w"><span id="cl-user-lbl">Nama pengguna</span><input id="cl-user" maxlength="120" autocomplete="off"></label>
+              <label class="field"><span id="cl-secret-lbl">Kata sandi</span><input id="cl-secret" type="password" maxlength="300" autocomplete="new-password" placeholder=""></label>
+              <label class="field" id="cl-bucket-w"><span>Bucket</span><input id="cl-bucket" maxlength="80"></label>
+              <label class="field" id="cl-region-w"><span>Region</span><input id="cl-region" maxlength="30" placeholder="auto"></label>
+              <label class="field"><span>Folder (opsional)</span><input id="cl-prefix" maxlength="80" placeholder="senja"></label>
+              <label class="field"><span>Kirim setelah jam</span><select id="cl-hour"></select></label>
+            </div>
+            <label class="check"><input type="checkbox" id="cl-reports"> Sertakan laporan penjualan kemarin (CSV pesanan dan per item)</label>
+            <div id="cl-status" class="notice info" hidden></div>
+            <div class="acts"><button class="btn primary" type="button" id="cl-save">Simpan tujuan</button><button class="btn" type="button" id="cl-run">Kirim sekarang</button></div>
+            <p class="hint" id="cl-msg" role="status"></p>
+          </div>
+          <div class="panel">
+            <h2>Reservasi meja</h2>
+            <p class="muted">Pelanggan memesan meja lewat halaman Reservasi. Kapasitas dihitung per cabang dan dijaga server.</p>
+            <label class="check"><input type="checkbox" id="s-resv"> Buka reservasi</label>
+            <label class="check"><input type="checkbox" id="s-resv-auto"> Konfirmasi otomatis (tanpa menunggu staf)</label>
+            <div class="grid2">
+              <label class="field"><span>Kapasitas kursi per cabang</span><input id="s-rseats" type="number" min="1" max="1000"></label>
+              <label class="field"><span>Lama duduk (menit)</span><input id="s-rdur" type="number" min="30" max="480" step="15"></label>
+              <label class="field"><span>Maksimal orang per reservasi</span><input id="s-rmax" type="number" min="1" max="100"></label>
+              <label class="field"><span>Bisa dipesan sampai (hari ke depan)</span><input id="s-rdays" type="number" min="1" max="180"></label>
+              <label class="field"><span>Minimal sebelum datang (menit)</span><input id="s-rlead" type="number" min="0" max="1440" step="15"></label>
+              <label class="field"><span>Selang jam (menit)</span><select id="s-rstep"><option value="15">15</option><option value="30">30</option><option value="60">60</option></select></label>
+              <label class="field"><span>Jam pertama</span><input id="s-rfrom" type="time"></label>
+              <label class="field"><span>Jam terakhir</span><input id="s-rto" type="time"></label>
+            </div>
+          </div>
+          <div class="panel">
+            <h2>Ambil sendiri dan antar</h2>
+            <p class="muted">Pelanggan memilih cara menerima pesanan saat checkout. Ongkir ditambahkan setelah pajak.</p>
+            <label class="check"><input type="checkbox" id="s-pickup"> Buka pesanan ambil sendiri</label>
+            <label class="check"><input type="checkbox" id="s-delivery"> Buka pesanan antar</label>
+            <div class="grid2">
+              <label class="field"><span>Ongkos kirim (Rp)</span><input id="s-dfee" type="number" min="0" max="200000" step="500"></label>
+              <label class="field"><span>Minimal pesanan antar (Rp)</span><input id="s-dmin" type="number" min="0" max="5000000" step="1000"></label>
+              <label class="field"><span>Gratis ongkir mulai (Rp, 0 = tidak ada)</span><input id="s-dfree" type="number" min="0" max="5000000" step="1000"></label>
+              <label class="field"><span>Catatan area antar</span><input id="s-dnote" maxlength="160" placeholder="Mis. Radius 3 km dari cabang"></label>
+            </div>
+          </div>
           <div class="panel">
             <h2>Antrean dan meja</h2>
             <p class="muted">Dipakai untuk perkiraan waktu siap yang tampil di halaman pelanggan, dan untuk denah meja di tab Meja.</p>
@@ -261,6 +321,7 @@
               <label class="field"><span>Waktu dasar memasak (menit)</span><input id="s-prep" type="number" min="1" max="120" step="1"></label>
               <label class="field"><span>Tambahan per pesanan di depan (menit)</span><input id="s-prep-per" type="number" min="0" max="30" step="1"></label>
               <label class="field"><span>Jumlah meja</span><input id="s-tables" type="number" min="0" max="200" step="1"></label>
+              <label class="field"><span>Zona waktu restoran</span><select id="s-tz"><option value="Asia/Jakarta">WIB (Asia/Jakarta)</option><option value="Asia/Makassar">WITA (Asia/Makassar)</option><option value="Asia/Jayapura">WIT (Asia/Jayapura)</option></select></label>
             </div>
           </div>
 
@@ -392,6 +453,17 @@
       </div>
       <label class="field"><span>Stok harian (porsi)</span><input id="m-daily" type="number" min="1" max="9999" step="1" inputmode="numeric" placeholder="Kosong = tidak dibatasi"></label>
       <p class="hint" style="margin-top:-6px">Dipakai tombol "Isi ulang stok harian" di tab Menu. Sisa porsi tiap cabang diatur langsung di tabel menu.</p>
+      <details class="sched" id="m-sched-box">
+        <summary>Jadwal tampil dan harga menurut jam</summary>
+        <p class="hint">Zona waktu mengikuti Pengaturan. Jam yang melewati tengah malam (mis. 22:00 ke 02:00) didukung.</p>
+        <label class="check"><input type="checkbox" id="m-sc-on"> Batasi jam tampil menu ini</label>
+        <div id="m-sc-fields" hidden>
+          <div class="days" id="m-sc-days" role="group" aria-label="Hari tampil"></div>
+          <div class="grid2"><label class="field"><span>Mulai</span><input type="time" id="m-sc-from" value="06:00"></label><label class="field"><span>Selesai</span><input type="time" id="m-sc-to" value="10:00"></label></div>
+        </div>
+        <div class="sched-prices"><strong>Harga khusus (mis. happy hour)</strong><div id="m-prices"></div><button class="btn small" type="button" id="m-price-add">Tambah harga jam tertentu</button></div>
+        <label class="check"><input type="checkbox" id="m-today"> Habis untuk hari ini saja (otomatis tersedia lagi besok)</label>
+      </details>
       <label class="check"><input type="checkbox" id="m-avail" checked> Tersedia (di semua cabang)</label>
       <div id="menu-err" class="notice bad" hidden role="alert"></div>
       <div class="dlg-foot">
@@ -492,8 +564,11 @@
 
   <script src="/js/assist.js"></script>
   <script src="/admin/admin.js"></script>
+  <script src="/admin/offline.js"></script>
   <script src="/admin/pos.js"></script>
   <script src="/admin/akun.js"></script>
   <script src="/admin/ops.js"></script>
+  <script src="/admin/resv.js"></script>
+  <script src="/admin/cloud.js"></script>
 </body>
 </html>

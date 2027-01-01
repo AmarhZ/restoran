@@ -207,7 +207,7 @@
   const pic = m => (m.imageUrl && /^(https?:\/\/|\/api\/media\/)/i.test(m.imageUrl)) ? `<img src="${esc(m.imageUrl)}" alt="" loading="lazy" decoding="async">` : `<span class="emo ph" title="Foto belum diunggah">${esc(String(m.name||'?').trim().charAt(0).toUpperCase())}</span>`;
 
   function dishControl(m, q) {
-    if (!m.available) return '<span class="soldout-tag">Habis</span>';
+    if (!m.available) return `<span class="soldout-tag">${m.soldToday ? 'Habis hari ini' : m.hours ? 'Belum tersedia' : 'Habis'}</span>`;
     if (hasOpts(m)) return `<button class="btn-main" type="button" data-pick="${esc(m.id)}" aria-label="Pilih ${esc(m.name)}">${q ? q + ' · ' : ''}Pilih</button>`;
     if (!q) return `<button class="btn-main" type="button" data-add="${esc(m.id)}" aria-label="Tambah ${esc(m.name)}">Tambah</button>`;
     return `<div class="stepper"><button type="button" data-dec="${esc(m.id)}" aria-label="Kurangi ${esc(m.name)}">−</button><span aria-live="polite">${q}</span><button type="button" data-add="${esc(m.id)}" aria-label="Tambah ${esc(m.name)}">+</button></div>`;
@@ -220,7 +220,7 @@
       <div class="dish-img" data-cat="${esc(m.category)}">${pic(m)}<span class="tick" aria-hidden="true">${q ? '✓' : ''}</span></div>
       <h3 class="dish-name">${esc(m.name)}</h3>
       <p class="dish-desc">${esc(m.desc || '')}</p>
-      <div class="dish-price">${rp(m.price)}${m.available && Number.isInteger(m.left) && m.left <= 5 ? `<small class="dish-left">Sisa ${m.left}</small>` : ""}</div>
+      <div class="dish-price">${m.promoPrice ? `<s class="was">${rp(m.basePrice)}</s> ` : ''}${rp(m.price)}${m.hours ? `<small class="dish-hours">${esc(m.hours)}</small>` : ''}${m.available && Number.isInteger(m.left) && m.left <= 5 ? `<small class="dish-left">Sisa ${m.left}</small>` : ""}</div>
       <div class="dish-act">
         <button class="btn-soft" type="button" data-fav="${esc(m.id)}" aria-pressed="${isFav}" aria-label="${isFav ? 'Hapus' : 'Tambahkan'} ${esc(m.name)} ${isFav ? 'dari' : 'ke'} favorit">${heart(isFav)}<span class="t">Favorit</span></button>
         ${dishControl(m, q)}
@@ -352,13 +352,40 @@
     return cart.map(l => ({ ...l, m: menuById(l.id) })).filter(l => l.m && l.m.available && l.qty > 0 && selValid(l.m, l.sel));
   }
 
+  // Cara menerima pesanan: makan di tempat, ambil sendiri, atau diantar.
+  let otype = 'dine';
+  function applyType() {
+    const tc = (config && config.types) || {};
+    const avail = { dine: true, pickup: !!tc.pickup, delivery: !!tc.delivery };
+    if (!avail[otype]) otype = 'dine';
+    $('#otype').hidden = !(avail.pickup || avail.delivery);
+    $('#ot-pickup').hidden = !avail.pickup; $('#ot-delivery').hidden = !avail.delivery;
+    const r = $(`input[name=otype][value=${otype}]`); if (r) r.checked = true;
+    $('#f-table-wrap').hidden = otype !== 'dine';
+    $('#f-addr-wrap').hidden = otype !== 'delivery';
+    $('#f-phone-lbl').textContent = otype === 'delivery' ? 'No. HP (wajib, untuk kurir)' : 'No. HP (opsional)';
+    const n = $('#ot-note'), parts = [];
+    if (otype === 'delivery') {
+      if (tc.fee) parts.push(`Ongkos kirim ${rp(tc.fee)}${tc.freeAbove ? `, gratis untuk belanja mulai ${rp(tc.freeAbove)}` : ''}.`);
+      if (tc.min) parts.push(`Minimal pesanan ${rp(tc.min)}.`);
+      if (tc.note) parts.push(tc.note);
+    } else if (otype === 'pickup') parts.push('Ambil di kasir saat pesananmu siap. Kami beri tahu lewat halaman status.');
+    n.textContent = parts.join(' '); n.hidden = !parts.length;
+  }
+  document.addEventListener('change', e => {
+    if (!e.target.matches || !e.target.matches('input[name=otype]')) return;
+    otype = e.target.value; store.set('ws_otype', otype); applyType(); renderCart(); if (promo) applyPromo(promo.code, true);
+  });
+
   function totals() {
     const lines = cartLines();
     const subtotal = lines.reduce((a, l) => a + unitPrice(l.m, l.sel) * l.qty, 0);
     // Potongan dihitung server (/api/quote); pajak dihitung dari subtotal setelah potongan, sama seperti di server.
     const discount = promo ? Math.min(promo.discount, subtotal) : 0;
     const tax = Math.round(((subtotal - discount) * config.taxPercent) / 100);
-    return { subtotal, discount, tax, total: subtotal - discount + tax, count: lines.reduce((a, l) => a + l.qty, 0) };
+    const tc = config.types || {};
+    const fee = otype === 'delivery' ? (tc.freeAbove && subtotal - discount >= tc.freeAbove ? 0 : (tc.fee || 0)) : 0;
+    return { subtotal, discount, tax, fee, total: subtotal - discount + tax + fee, count: lines.reduce((a, l) => a + l.qty, 0) };
   }
 
   // ---------- Kode promo ----------
@@ -386,7 +413,7 @@
     const seq = ++quoteSeq, sig = cartSig();
     const btn = $('#promo-apply'); btn.disabled = true;
     try {
-      const q = await api('/api/quote', { method: 'POST', body: { items: quoteItems(), branch: branch.code, promo: code } });
+      const q = await api('/api/quote', { method: 'POST', body: { items: quoteItems(), branch: branch.code, promo: code, type: otype } });
       if (seq !== quoteSeq) return;
       const was = promo ? promo.discount : null;
       promo = { code: q.promo.code, label: q.promo.label, discount: q.discount, sig };
@@ -438,6 +465,8 @@
     $('#sum-disc-row').hidden = !(t.discount > 0);
     $('#sum-disc-lbl').textContent = promo ? `Diskon ${promo.code}` : 'Diskon';
     $('#sum-disc').textContent = '-' + rp(t.discount);
+    $('#sum-fee-row').hidden = !(t.fee > 0);
+    $('#sum-fee').textContent = rp(t.fee);
     $('#sum-tax-row').hidden = !(config.taxPercent > 0);
     $('#sum-tax-lbl').textContent = `Pajak ${config.taxPercent}%`;
     $('#sum-tax').textContent = rp(t.tax);
@@ -505,6 +534,10 @@
     if (!branchOpen(branch)) return setGeoNotice(`${branch.name} sedang tutup. Pilih cabang lain atau coba lagi nanti.`, 'bad');
     const name = $('#f-name').value.trim();
     if (!name) { $('#f-name').focus(); return setGeoNotice('Isi nama pemesan dulu.', 'bad'); }
+    if (otype === 'delivery') {
+      if (!$('#f-phone').value.trim()) { $('#f-phone').focus(); return setGeoNotice('Nomor HP wajib diisi untuk pesan antar.', 'bad'); }
+      if ($('#f-addr').value.trim().length < 8) { $('#f-addr').focus(); return setGeoNotice('Isi alamat antar yang lengkap.', 'bad'); }
+    }
 
     const btn = $('#pay-btn');
     btn.disabled = true;
@@ -514,14 +547,15 @@
         method: 'POST',
         body: {
           items: lines.map(l => ({ id: l.m.id, qty: l.qty, note: l.note || '', sel: l.sel })),
-          customer: { name, phone: $('#f-phone').value.trim(), table: $('#f-table').value.trim() },
+          type: otype,
+          customer: { name, phone: $('#f-phone').value.trim(), table: $('#f-table').value.trim(), address: $('#f-addr').value.trim() },
           branch: branch.code,
           promo: promo ? promo.code : ''
         }
       });
       WSAssist.saveReorder(order);
       cart = []; saveCart();
-      store.set('ws_name', { name, phone: $('#f-phone').value.trim(), table: $('#f-table').value.trim() });
+      store.set('ws_name', { name, phone: $('#f-phone').value.trim(), table: $('#f-table').value.trim(), address: $('#f-addr').value.trim() });
       store.set('ws_last', order.id);
       window.location.href = '/bayar.html?o=' + encodeURIComponent(order.id);
     } catch (err) {
@@ -662,6 +696,8 @@
     saveCart(); saveFav();
     renderCats(); renderMenu(false); renderCart();
   }
+  // Harga dan jadwal menu berubah menurut jam: muat ulang diam-diam tiap menit saat tab terlihat.
+  setInterval(() => { if (!document.hidden && branch && menu) loadMenu().catch(() => {}); }, 60000);
 
   // ---------- Mulai ----------
   (async function init() {
@@ -671,8 +707,10 @@
       $('#menu-root').innerHTML = `<div class="cards-empty">${ART}<strong>Menu gagal dimuat</strong><span>Periksa koneksi internetmu, lalu muat ulang halaman.</span><button class="btn alt" style="margin-top:14px" type="button" onclick="location.reload()">Muat ulang</button></div>`;
       return;
     }
+    $('#nav-resv').hidden = !config.reservations;
     const prev = store.get('ws_name', null);
-    if (prev) { $('#f-name').value = prev.name || ''; $('#f-phone').value = prev.phone || ''; $('#f-table').value = prev.table || ''; }
+    if (prev) { $('#f-name').value = prev.name || ''; $('#f-phone').value = prev.phone || ''; $('#f-table').value = prev.table || ''; $('#f-addr').value = prev.address || ''; }
+    otype = store.get('ws_otype', 'dine'); applyType();
     applyTable();
     // Kenali cabang: tautan/QR (?cabang=kode) paling utama, lalu pilihan terakhir, lalu cabang tunggal.
     const qs = new URLSearchParams(location.search);

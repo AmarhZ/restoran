@@ -52,7 +52,7 @@ dialog::backdrop { background: rgba(5, 7, 12, .7); }
 .pos-item { background: var(--panel); border-color: var(--beige); color: var(--ink); }
 .page-head h1, .login-card h1, .side-brand { font-style: normal; font-size: clamp(1.7rem, 3vw, 2.2rem); }
 .side-brand { font-size: 1.5rem; }
-body .field input, body .field select, body select, body input[type="text"], body input[type="number"], body input[type="password"], body input[type="search"], body input[type="date"], body textarea { background: var(--surface-2); color: var(--ink); border-color: var(--beige); }
+body .field input, body .field select, body select, body input[type="text"], body input[type="number"], body input[type="password"], body input[type="search"], body input[type="date"], body input[type="time"], body textarea { background: var(--surface-2); color: var(--ink); border-color: var(--beige); }
 .stat { background: var(--panel); }
 
 .stat b { font-weight: 650; font-size: clamp(1.6rem, 2.4vw, 2.1rem); line-height: 1.1; font-variant-numeric: tabular-nums; }
@@ -206,3 +206,34 @@ body::before { content: ""; position: fixed; inset: 0; z-index: -1; pointer-even
 
 /* Biarkan hiasan latar terlihat */
 .page { background: transparent; }
+
+/* ---------- Jadwal menu dan harga ---------- */
+.sched { border: 1px solid var(--beige); border-radius: 10px; padding: 10px 14px; margin: 10px 0; }
+.sched > summary { cursor: pointer; font-weight: 600; min-height: 44px; display: flex; align-items: center; }
+.sched .days { display: flex; flex-wrap: wrap; gap: 6px; margin: 8px 0; }
+.chip-check { position: relative; }
+.chip-check input { position: absolute; opacity: 0; inset: 0; cursor: pointer; }
+.chip-check span { display: inline-flex; align-items: center; justify-content: center; min-width: 44px; min-height: 44px; padding: 0 10px; border: 1px solid var(--beige); border-radius: 999px; font-weight: 600; font-size: .86rem; }
+.chip-check input:checked + span { background: var(--ink); color: var(--bg); border-color: var(--ink); }
+.chip-check input:focus-visible + span { outline: 2px solid var(--ink); outline-offset: 2px; }
+.price-rule { border-top: 1px solid var(--beige); padding-top: 10px; margin-top: 10px; }
+.grid3 { display: grid; grid-template-columns: repeat(3, 1fr); gap: 10px; }
+@media (max-width: 520px) { .grid3 { grid-template-columns: 1fr 1fr; } }
+
+/* Reservasi */
+.rv-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(280px, 1fr)); gap: 12px; margin-top: 12px; }
+.rv { border: 1px solid var(--beige); border-radius: 14px; padding: 14px; background: var(--panel); display: grid; gap: 6px; }
+.rv-top { display: flex; justify-content: space-between; align-items: center; }
+.rv-time { font-size: 1.4rem; font-variant-numeric: tabular-nums; }
+.rv-name { font-weight: 600; }
+.rv[data-s="cancelled"], .rv[data-s="noshow"] { opacity: .6; }
+.rv .acts { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 6px; }
+.pill.pending { background: var(--cream-2); color: var(--ocean-deep); }
+.pill.confirmed { background: var(--beige); color: var(--ocean-deep); }
+.pill.seated { background: var(--beige-soft); color: var(--ok); }
+.pill.noshow { background: var(--ocean-deep); color: var(--blush); }
+
+/* Antrean offline kasir */
+.offq { list-style: none; padding: 0; margin: 8px 0 12px; display: grid; gap: 8px; }
+.offq li { display: flex; justify-content: space-between; gap: 12px; align-items: center; border: 1px solid var(--beige); border-radius: 10px; padding: 10px 12px; }
+.offq small.bad { display: block; color: var(--bad); }

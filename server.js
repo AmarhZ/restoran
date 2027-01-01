@@ -106,7 +106,21 @@ const publicBranch = b => ({ id: b.id, code: b.code, name: b.name, address: b.ad
 // Menu tersedia di cabang bila menu aktif secara umum dan tidak ditandai habis di cabang itu.
 // Sisa porsi menu di satu cabang. null = tidak dibatasi.
 const stockOf = (b, id) => (b && b.stock && Number.isInteger(b.stock[id])) ? b.stock[id] : null;
-const availableAt = (m, b) => !!m.available && !(b && (b.soldOut || []).includes(m.id)) && stockOf(b, m.id) !== 0;
+const schedule = require('./lib/schedule');
+const tzOf = () => (schedule.validTz(db.settings.tz) ? db.settings.tz : 'Asia/Jakarta');
+const nowLocal = () => schedule.nowIn(tzOf());
+// Alasan menu tidak tersedia: 'off' (dimatikan), 'branch' (habis di cabang), 'stock', 'today' (ditandai habis hari ini), 'schedule' (di luar jam).
+function whyUnavailable(m, b, now) {
+  now = now || nowLocal();
+  if (!m.available) return 'off';
+  if (b && (b.soldOut || []).includes(m.id)) return 'branch';
+  if (stockOf(b, m.id) === 0) return 'stock';
+  if (schedule.soldToday(m, now)) return 'today';
+  if (!schedule.scheduledNow(m, now)) return 'schedule';
+  return '';
+}
+const availableAt = (m, b, now) => !whyUnavailable(m, b, now);
+const priceOf = (m, now) => schedule.priceNow(m, now || nowLocal());
 // Stok ditahan saat pesanan dibuat dan dikembalikan bila pesanan batal atau kedaluwarsa.
 function promoOf(order) { return order.promo && order.promo.id ? (db.settings.promos || []).find(p => p.id === order.promo.id) : null; }
 function releaseStock(order) {
@@ -229,8 +243,10 @@ function publicOrder(o) {
     taxPercent: o.taxPercent,
     tax: o.tax,
     total: o.total,
+    type: o.type || 'dine',
+    fee: o.fee || 0,
     eta: etaOf(o),
-    customer: { name: o.customer.name, table: o.customer.table },
+    customer: { name: o.customer.name, table: o.customer.table, ...(o.customer.address ? { address: o.customer.address } : {}), ...(o.customer.pickupAt ? { pickupAt: o.customer.pickupAt } : {}) },
     branch: o.branch ? { code: o.branch.code, name: o.branch.name } : null,
     push: !!o.push,
     payment: {
@@ -293,7 +309,7 @@ function adminUser(p) {
 // Tiap peran hanya boleh yang tertulis di sini; semua rute lain khusus Admin (owner).
 const COMMON_ALLOWED = [['GET', /^\/api\/admin\/me$/], ['POST', /^\/api\/admin\/me\/password$/]];
 const ROLE_ALLOWED = {
-  cashier: [...COMMON_ALLOWED, ['GET', /^\/api\/admin\/(orders|stream|branches|calls|shift|shifts)$/], ['PATCH', /^\/api\/admin\/orders\/[^/]+$/], ['POST', /^\/api\/admin\/orders$/], ['POST', /^\/api\/admin\/calls\/[^/]+\/done$/], ['POST', /^\/api\/admin\/shift\/(open|close)$/]],
+  cashier: [...COMMON_ALLOWED, ['GET', /^\/api\/admin\/(orders|stream|branches|calls|shift|shifts|reservations)$/], ['PATCH', /^\/api\/admin\/(orders|reservations)\/[^/]+$/], ['POST', /^\/api\/admin\/orders$/], ['POST', /^\/api\/admin\/calls\/[^/]+\/done$/], ['POST', /^\/api\/admin\/shift\/(open|close)$/]],
   warehouse: [...COMMON_ALLOWED, ['GET', /^\/api\/admin\/(menu|branches|stock-log)$/], ['PUT', /^\/api\/admin\/branches\/[^/]+\/(stock|stock-count)$/], ['POST', /^\/api\/admin\/branches\/[^/]+\/stock-reset$/]],
   cook: [...COMMON_ALLOWED] // koki memakai layar dapur (/api/kitchen)
 };
@@ -472,7 +488,7 @@ app.get('/api/config', (req, res) => {
   res.json({
     name: s.name, tagline: s.tagline, address: s.address, hours: s.hours,
     branches: db.branches.map(publicBranch),
-    open: s.open, taxPercent: s.taxPercent,
+    open: s.open, taxPercent: s.taxPercent, types: typeConfig(), reservations: !!s.resvOn,
     payment: (() => { const q = qrisSource(); return { ready: !!q, merchant: q ? q.merchant : '', version: q ? q.version : 0, dynamic: !!dynamicPayload(1000) }; })()
   });
 });
@@ -481,9 +497,17 @@ app.get('/api/config', (req, res) => {
 app.get('/api/menu', (req, res) => {
   const b = findBranch(req.query.cabang);
   sweepExpired(); // pesanan yang tidak dibayar mengembalikan stoknya
+  const now = nowLocal();
   res.json(db.menu.map(m => {
     const left = stockOf(b, m.id);
-    return { id: m.id, category: m.category, name: m.name, desc: m.desc, price: m.price, emoji: m.emoji, imageUrl: menuImage(m), available: availableAt(m, b), options: m.options || [], ...(left === null ? {} : { left }) };
+    const why = whyUnavailable(m, b, now), price = priceOf(m, now);
+    return {
+      id: m.id, category: m.category, name: m.name, desc: m.desc, price, emoji: m.emoji, imageUrl: menuImage(m), available: !why, options: m.options || [],
+      ...(price !== m.price ? { basePrice: m.price, promoPrice: true } : {}),
+      ...(why === 'schedule' || (m.schedule && !why) ? { hours: schedule.windowText(m.schedule) } : {}),
+      ...(why === 'today' ? { soldToday: true } : {}),
+      ...(left === null ? {} : { left })
+    };
   }));
 });
 
@@ -518,8 +542,43 @@ app.get('/api/media/:id', (req, res) => {
   res.send(Buffer.from(m.data, 'base64'));
 });
 
+
+// Tipe pesanan: makan di tempat (dine), ambil sendiri (pickup), atau diantar (delivery).
+const ORDER_TYPES = ['dine', 'pickup', 'delivery'];
+function typeConfig() {
+  const s = db.settings;
+  return { pickup: !!s.pickupOn, delivery: !!s.deliveryOn, fee: s.deliveryFee || 0, min: s.deliveryMin || 0, freeAbove: s.deliveryFreeAbove || 0, note: s.deliveryNote || '' };
+}
+// Validasi tipe dan hitung ongkir dari subtotal setelah potongan. strict = pelanggan (harus diaktifkan di pengaturan).
+function resolveType(body, afterDiscount, strict) {
+  const type = ORDER_TYPES.includes(body.type) ? body.type : 'dine';
+  const c = typeConfig();
+  if (strict && type === 'pickup' && !c.pickup) return { status: 400, error: 'Ambil sendiri belum dibuka oleh restoran.' };
+  if (strict && type === 'delivery' && !c.delivery) return { status: 400, error: 'Pesan antar belum dibuka oleh restoran.' };
+  let fee = 0;
+  if (type === 'delivery') {
+    if (c.min && afterDiscount < c.min) return { status: 400, error: `Pesanan antar minimal ${rpFmt(c.min)} (sebelum pajak). Tambah menu dulu.` };
+    fee = c.freeAbove && afterDiscount >= c.freeAbove ? 0 : c.fee;
+  }
+  return { type, fee };
+}
+// Data pelanggan menurut tipe. Antar wajib punya alamat dan nomor HP; makan di tempat memakai nomor meja.
+function readCustomer(body, type, strict) {
+  const c = body.customer || {};
+  const out = { name: str(c.name, 60), phone: str(c.phone, 20), table: type === 'dine' ? str(c.table, 10) : '' };
+  if (type === 'delivery') out.address = str(c.address, 200);
+  if (type === 'pickup' && c.pickupAt) out.pickupAt = str(c.pickupAt, 5);
+  if (out.phone && !/^[0-9+\-\s]{6,20}$/.test(out.phone)) return { error: 'Nomor HP tidak valid.' };
+  if (type === 'delivery' && strict) {
+    if (!out.phone) return { error: 'Nomor HP wajib diisi untuk pesan antar, supaya kurir bisa menghubungimu.' };
+    if (!out.address || out.address.length < 8) return { error: 'Isi alamat antar yang lengkap (jalan, nomor, patokan).' };
+  }
+  if (out.pickupAt && !/^([01]\d|2[0-3]):[0-5]\d$/.test(out.pickupAt)) delete out.pickupAt;
+  return { value: out };
+}
+
 // Validasi item, hitung harga di server, dan periksa stok. Dipakai pesanan pelanggan dan pesanan manual kasir.
-function prepareOrder(body, branch) {
+function prepareOrder(body, branch, opts = {}) {
   const s = db.settings;
   if (!Array.isArray(body.items) || body.items.length === 0 || body.items.length > 50) {
     return { status: 400, error: 'Pesanan kosong.' };
@@ -533,7 +592,9 @@ function prepareOrder(body, branch) {
       return { status: 400, error: 'Data pesanan tidak valid.' };
     }
     const m = db.menu.find(x => x.id === it.id);
-    if (!m || !availableAt(m, branch)) return { status: 409, error: `Menu "${m ? m.name : it.id}" sedang habis di ${branch.name}. Perbarui pesananmu.` };
+    const why = m && !opts.lenient ? whyUnavailable(m, branch) : (m ? '' : 'off');
+    if (why === 'schedule') return { status: 409, error: `Menu "${m.name}" hanya tersedia ${schedule.windowText(m.schedule)}. Perbarui pesananmu.` };
+    if (why) return { status: 409, error: `Menu "${m ? m.name : it.id}" sedang habis di ${branch.name}. Perbarui pesananmu.` };
     const r = resolveSelection(m, it.sel);
     if (r.error) return { status: 409, error: r.error };
     const key = m.id + '|' + r.picked.map(p => p.gid + ':' + p.cid).sort().join(',');
@@ -544,11 +605,13 @@ function prepareOrder(body, branch) {
   }
 
   const items = [];
+  const nowT = nowLocal();
   for (const v of merged.values()) {
     if (v.qty > 20) return { status: 400, error: 'Maksimal 20 porsi per menu.' };
     const extra = v.picked.reduce((a, p) => a + p.price, 0);
+    const unit = priceOf(v.m, nowT);
     items.push({
-      id: v.m.id, name: v.m.name, price: v.m.price + extra, basePrice: v.m.price, qty: v.qty, note: v.note,
+      id: v.m.id, name: v.m.name, price: unit + extra, basePrice: unit, qty: v.qty, note: v.note,
       options: v.picked.map(p => ({ group: p.group, name: p.name, price: p.price })),
       sel: v.picked.reduce((a, p) => { (a[p.gid] = a[p.gid] || []).push(p.cid); return a; }, {})
     });
@@ -561,6 +624,7 @@ function prepareOrder(body, branch) {
   for (const [id, { m, q }] of per) {
     const left = stockOf(branch, id);
     if (left === null) continue;
+    if (opts.lenient) { holds[id] = Math.min(q, left); continue; } // pesanan offline sudah dilayani: tahan sebanyak yang ada
     if (q > left) return { status: 409, error: `Stok "${m.name}" tinggal ${left} porsi di ${branch.name}. Kurangi jumlahnya.` };
     holds[id] = q;
   }
@@ -577,9 +641,11 @@ function prepareOrder(body, branch) {
     discount = e.discount; promoRef = p; promo = { id: p.id, code: p.code, label: promoLib.label(p) };
   }
   const tax = Math.round(((subtotal - discount) * s.taxPercent) / 100);
-  const total = subtotal - discount + tax;
+  const ty = resolveType(body, subtotal - discount, opts.strict !== false);
+  if (ty.error) return ty;
+  const total = subtotal - discount + tax + ty.fee;
   if (total < 1000) return { status: 400, error: 'Total pesanan terlalu kecil.' };
-  return { items, subtotal, discount, promo, promoRef, tax, total, holds };
+  return { items, subtotal, discount, promo, promoRef, tax, total, holds, type: ty.type, fee: ty.fee };
 }
 
 const ORDER_RATE = Number(process.env.ORDER_RATE_PER_MIN) || 10; // pesanan per menit per IP; batas lain mengikutinya
@@ -589,11 +655,10 @@ app.post('/api/orders', limiter(ORDER_RATE, 60000), (req, res) => {
   if (!qrisSource()) return res.status(503).json({ error: 'Pembayaran QRIS belum diatur oleh restoran. Silakan hubungi kasir.' });
 
   const body = req.body || {};
-  const name = str(body.customer && body.customer.name, 60);
-  const phone = str(body.customer && body.customer.phone, 20);
-  const table = str(body.customer && body.customer.table, 10);
-  if (!name) return res.status(400).json({ error: 'Nama pemesan wajib diisi.' });
-  if (phone && !/^[0-9+\-\s]{6,20}$/.test(phone)) return res.status(400).json({ error: 'Nomor HP tidak valid.' });
+  const type = ORDER_TYPES.includes(body.type) ? body.type : 'dine';
+  const cu = readCustomer(body, type, true);
+  if (cu.error) return res.status(400).json({ error: cu.error });
+  if (!cu.value.name) return res.status(400).json({ error: 'Nama pemesan wajib diisi.' });
 
   // Pengunjung dikenali lewat cabang toko yang dipilih. Dicek ulang di server.
   const branch = findBranch(body.branch);
@@ -609,8 +674,9 @@ app.post('/api/orders', limiter(ORDER_RATE, 60000), (req, res) => {
     createdAt: new Date().toISOString(),
     status: 'pending_payment',
     no: nextNo(branch),
+    type: r.type, ...(r.fee ? { fee: r.fee } : {}),
     items, subtotal, ...(promo ? { discount, promo: { id: promo.id, code: promo.code } } : {}), taxPercent: s.taxPercent, tax, total,
-    customer: { name, phone, table },
+    customer: cu.value,
     branch: { id: branch.id, code: branch.code, name: branch.name },
     payment: { method: 'qris_static', expiresAt: new Date(Date.now() + PAY_WINDOW_MIN * 60000).toISOString(), claimedAt: null, paidAt: null }
   };
@@ -631,7 +697,7 @@ app.post('/api/quote', limiter(ORDER_RATE * 6, 60000), (req, res) => {
   if (!branch) return res.status(400).json({ error: 'Pilih cabang dulu.' });
   const r = prepareOrder(req.body || {}, branch);
   if (r.error) return res.status(r.status).json({ error: r.error });
-  res.json({ subtotal: r.subtotal, discount: r.discount, tax: r.tax, total: r.total, taxPercent: db.settings.taxPercent, promo: r.promo ? { code: r.promo.code, label: r.promo.label } : null });
+  res.json({ subtotal: r.subtotal, discount: r.discount, tax: r.tax, fee: r.fee || 0, type: r.type, total: r.total, taxPercent: db.settings.taxPercent, promo: r.promo ? { code: r.promo.code, label: r.promo.label } : null });
 });
 
 app.get('/api/orders/:id', (req, res) => {
@@ -673,7 +739,7 @@ app.post('/api/push/inbox', limiter(ORDER_RATE * 6, 60000), (req, res) => {
   const text = {
     paid: ['Pembayaran diterima', 'Pesananmu sudah masuk ke dapur.'],
     preparing: ['Pesananmu sedang disiapkan', 'Dapur sedang memasak.'],
-    ready: ['Pesananmu siap!', o.customer.table ? `Segera diantar ke Meja ${o.customer.table}.` : 'Silakan ambil pesananmu.'],
+    ready: ['Pesananmu siap!', o.type === 'delivery' ? 'Kurir segera mengantar ke alamatmu.' : o.customer.table ? `Segera diantar ke Meja ${o.customer.table}.` : 'Silakan ambil pesananmu.'],
     cancelled: ['Pesanan dibatalkan', 'Hubungi kasir jika kamu sudah membayar.']
   }[o.status] || ['Pembaruan pesanan', 'Buka untuk melihat status pesananmu.'];
   res.json({ title: text[0], body: `${text[1]} (${name} · ${code})`, url: `/bayar.html?o=${encodeURIComponent(o.id)}`, tag: 'pesanan-' + code });
@@ -874,30 +940,45 @@ admin.get('/orders', (req, res) => {
 // Pesanan manual di kasir (pelanggan datang langsung). Tunai langsung lunas; QRIS menunggu konfirmasi seperti biasa.
 admin.post('/orders', limiter(120, 60000), (req, res) => {
   const body = req.body || {};
+  // Pesanan dari antrean offline kasir: clientId menjamin satu pesanan hanya tercatat sekali walau dikirim ulang.
+  const clientId = /^[A-Za-z0-9_-]{8,64}$/.test(String(body.clientId || '')) ? String(body.clientId) : '';
+  if (clientId) {
+    const dup = db.orders.find(o => o.clientId === clientId);
+    if (dup) return res.status(200).json({ ...publicOrder(dup), duplicate: true });
+  }
+  const offline = !!clientId && body.offline === true;
+  if (offline && body.payment !== 'cash') return res.status(400).json({ error: 'Pesanan offline hanya untuk pembayaran tunai.' });
   const branch = req.user.branch ? db.branches.find(b => b.id === req.user.branch) : findBranch(body.branch);
   if (!branch) return res.status(400).json({ error: 'Pilih cabang untuk pesanan ini.' });
-  const name = str(body.customer && body.customer.name, 60) || 'Tamu';
-  const table = str(body.customer && body.customer.table, 10);
-  const phone = str(body.customer && body.customer.phone, 20);
-  if (phone && !/^[0-9+\-\s]{6,20}$/.test(phone)) return res.status(400).json({ error: 'Nomor HP tidak valid.' });
+  const mtype = ORDER_TYPES.includes(body.type) ? body.type : 'dine';
+  const mc = readCustomer(body, mtype, false);
+  if (mc.error) return res.status(400).json({ error: mc.error });
+  if (!mc.value.name) mc.value.name = 'Tamu';
   const cash = body.payment === 'cash';
   if (!cash && !qrisSource()) return res.status(503).json({ error: 'QRIS belum diatur. Pilih bayar tunai atau atur QRIS dulu.' });
-  const r = prepareOrder(body, branch);
+  const r = prepareOrder(body, branch, { strict: false, lenient: offline });
   if (r.error) return res.status(r.status).json({ error: r.error });
-  let received = null, change = 0;
+  let received = null, change = 0, shortBy = 0;
   if (cash) {
     received = body.cashReceived === undefined || body.cashReceived === '' ? r.total : Number(body.cashReceived);
     if (!Number.isInteger(received) || received < 0 || received > 100000000) return res.status(400).json({ error: 'Uang yang diterima tidak valid.' });
-    if (received < r.total) return res.status(400).json({ error: `Uang diterima kurang ${rpFmt(r.total - received)}.` });
-    change = received - r.total;
+    if (received < r.total) {
+      if (!offline) return res.status(400).json({ error: `Uang diterima kurang ${rpFmt(r.total - received)}.` });
+      shortBy = r.total - received; // harga berubah sejak pesanan dicatat offline; uangnya sudah diterima, catat selisihnya
+    } else change = received - r.total;
   }
-  const now = new Date().toISOString();
+  // Waktu transaksi offline memakai jam perangkat kasir, selama masih wajar (48 jam ke belakang).
+  let at = Date.now();
+  if (offline && body.at) { const t = Date.parse(body.at); if (Number.isFinite(t) && t > Date.now() - 48 * 3600000 && t < Date.now() + 5 * 60000) at = t; }
+  const now = new Date(at).toISOString();
   const order = {
     id: newOrderId(), createdAt: now, status: cash ? 'paid' : 'pending_payment', no: nextNo(branch),
+    type: r.type, ...(r.fee ? { fee: r.fee } : {}),
     items: r.items, subtotal: r.subtotal, ...(r.promo ? { discount: r.discount, promo: { id: r.promo.id, code: r.promo.code } } : {}), taxPercent: db.settings.taxPercent, tax: r.tax, total: r.total,
-    customer: { name, phone, table },
+    customer: mc.value,
     branch: { id: branch.id, code: branch.code, name: branch.name },
     source: 'kasir', createdBy: req.user.name,
+    ...(clientId ? { clientId } : {}), ...(offline ? { offline: true, offlineBy: str(body.offlineBy, 60) } : {}),
     payment: cash
       ? { method: 'cash', expiresAt: now, claimedAt: null, paidAt: now, confirmedBy: req.user.name, cashReceived: received, change }
       : { method: 'qris_static', expiresAt: new Date(Date.now() + PAY_WINDOW_MIN * 60000).toISOString(), claimedAt: null, paidAt: null }
@@ -905,10 +986,12 @@ admin.post('/orders', limiter(120, 60000), (req, res) => {
   if (Object.keys(r.holds).length) { order.holds = r.holds; for (const [id, q] of Object.entries(r.holds)) branch.stock[id] -= q; }
   if (r.promoRef) r.promoRef.used++;
   db.orders.push(order);
-  audit(req.user, 'pesan_manual', `#${order.id.slice(-6)} ${cash ? 'tunai' : 'QRIS'} ${rpFmt(order.total)} di ${branch.name}${r.promo ? ' dengan kode ' + r.promo.code : ''}`, branch.id);
+  const expected = Number(body.expectedTotal);
+  const diff = offline && Number.isInteger(expected) && expected !== r.total ? r.total - expected : 0;
+  audit(req.user, 'pesan_manual', `#${order.id.slice(-6)} ${cash ? 'tunai' : 'QRIS'} ${rpFmt(order.total)} di ${branch.name}${r.promo ? ' dengan kode ' + r.promo.code : ''}${offline ? ` (offline${order.offlineBy ? ', ' + order.offlineBy : ''}${diff ? ', selisih harga ' + rpFmt(Math.abs(diff)) : ''}${shortBy ? ', uang kurang ' + rpFmt(shortBy) : ''})` : ''}`, branch.id);
   db.save();
   emitOrder(order);
-  res.status(201).json({ ...publicOrder(order), change, cashReceived: received });
+  res.status(201).json({ ...publicOrder(order), change, cashReceived: received, ...(shortBy ? { shortBy } : {}), ...(diff ? { priceDiff: diff } : {}) });
 });
 
 admin.patch('/orders/:id', (req, res) => {
@@ -967,10 +1050,13 @@ function readMenuBody(b, partial) {
     else { const n = Number(b.dailyStock); if (!Number.isInteger(n) || n < 1 || n > 9999) return { error: 'Stok harian harus bilangan bulat 1 sampai 9.999, atau kosong bila tidak dibatasi.' }; out.dailyStock = n; }
   }
   if (b.options !== undefined) { const o = cleanOptions(b.options); if (o.error) return { error: o.error }; out.options = o.value; }
+  if (b.schedule !== undefined) { const o = schedule.cleanSchedule(b.schedule); if (o.error) return { error: o.error }; out.schedule = o.value; }
+  if (b.prices !== undefined) { const o = schedule.cleanPrices(b.prices); if (o.error) return { error: o.error }; out.prices = o.value; }
+  if (b.soldToday !== undefined) out.soldOutOn = b.soldToday ? nowLocal().date : '';
   return { value: out };
 }
 
-admin.get('/menu', (req, res) => res.json(db.menu.map(m => ({ ...m, photo: menuImage(m) }))));
+admin.get('/menu', (req, res) => { const now = nowLocal(); res.json(db.menu.map(m => ({ ...m, photo: menuImage(m), soldToday: schedule.soldToday(m, now), priceNow: priceOf(m, now) }))); });
 admin.post('/menu', (req, res) => {
   const r = readMenuBody(req.body || {}, false);
   if (r.error) return res.status(400).json({ error: r.error });
@@ -1116,7 +1202,7 @@ admin.delete('/qris', (req, res) => {
 });
 
 // Data internal yang tidak boleh keluar lewat API pengaturan (ada endpoint khusus untuk tiap datanya).
-const INTERNAL_SETTINGS = ['staff', 'audit', 'rootSeen', 'calls', 'shifts', 'promos'];
+const INTERNAL_SETTINGS = ['staff', 'audit', 'rootSeen', 'calls', 'shifts', 'promos', 'reservations', 'cloud'];
 function settingsPub() {
   const o = { ...db.settings };
   for (const k of INTERNAL_SETTINGS) delete o[k];
@@ -1147,6 +1233,27 @@ admin.put('/settings', (req, res) => {
     if (!Number.isInteger(n) || n < lo || n > hi) return res.status(400).json({ error: `${label} harus bilangan bulat ${lo} – ${hi}.` });
     next[k] = n;
   }
+  if (b.resvOn !== undefined) next.resvOn = !!b.resvOn;
+  if (b.resvAuto !== undefined) next.resvAuto = !!b.resvAuto;
+  for (const [k, lo, hi, label] of [['resvSeats', 1, 1000, 'Kapasitas kursi'], ['resvDuration', 30, 480, 'Lama duduk'], ['resvMaxParty', 1, 100, 'Maksimal orang'], ['resvDays', 1, 180, 'Jangkauan hari'], ['resvLead', 0, 1440, 'Batas waktu minimal']]) {
+    if (b[k] === undefined || b[k] === '') continue;
+    const n = Number(b[k]);
+    if (!Number.isInteger(n) || n < lo || n > hi) return res.status(400).json({ error: `${label} harus bilangan bulat ${lo} – ${hi}.` });
+    next[k] = n;
+  }
+  if (b.resvStep !== undefined) { if (![15, 30, 60].includes(Number(b.resvStep))) return res.status(400).json({ error: 'Selang jam reservasi: 15, 30, atau 60 menit.' }); next.resvStep = Number(b.resvStep); }
+  for (const k of ['resvFrom', 'resvTo']) if (b[k] !== undefined) { if (!/^([01]\d|2[0-3]):[0-5]\d$/.test(String(b[k]))) return res.status(400).json({ error: 'Jam reservasi harus berformat JJ:MM.' }); next[k] = String(b[k]); }
+  if (next.resvFrom > next.resvTo) return res.status(400).json({ error: 'Jam mulai reservasi harus sebelum jam terakhir.' });
+  if (b.pickupOn !== undefined) next.pickupOn = !!b.pickupOn;
+  if (b.deliveryOn !== undefined) next.deliveryOn = !!b.deliveryOn;
+  for (const [k, hi, label] of [['deliveryFee', 200000, 'Ongkir'], ['deliveryMin', 5000000, 'Minimal pesanan antar'], ['deliveryFreeAbove', 5000000, 'Gratis ongkir mulai']]) {
+    if (b[k] === undefined || b[k] === '') continue;
+    const n = Number(b[k]);
+    if (!Number.isInteger(n) || n < 0 || n > hi) return res.status(400).json({ error: `${label} harus bilangan bulat rupiah 0 – ${hi.toLocaleString('id-ID')}.` });
+    next[k] = n;
+  }
+  if (b.deliveryNote !== undefined) next.deliveryNote = str(b.deliveryNote, 160);
+  if (b.tz !== undefined) { const z = str(b.tz, 60); if (!schedule.validTz(z)) return res.status(400).json({ error: 'Zona waktu tidak dikenal. Contoh: Asia/Jakarta, Asia/Makassar, Asia/Jayapura.' }); next.tz = z; }
   if (b.open !== undefined) next.open = !!b.open;
   if (b.qrisDynamic !== undefined) next.qrisDynamic = !!b.qrisDynamic;
   Object.assign(db.settings, next);
@@ -1166,7 +1273,8 @@ admin.get('/storage', (req, res) => {
   });
 });
 admin.get('/backup', (req, res) => {
-  const body = JSON.stringify(db.exportAll());
+  const snap = db.exportAll();
+  const body = JSON.stringify({ ...snap, settings: { ...snap.settings, ...(snap.settings.cloud ? { cloud: { ...snap.settings.cloud, secret: '' } } : {}) } }); // rahasia cloud tidak ikut diunduh
   res.set({ 'Content-Type': 'application/json; charset=utf-8', 'Content-Disposition': `attachment; filename="warung-senja-cadangan-${backup.day(new Date())}.json"`, 'Cache-Control': 'no-store' });
   res.send(body);
 });
@@ -1243,17 +1351,17 @@ const csvCell = v => {
   if (/^[=+\-@\t\r]/.test(t) && !/^-?\d+([.,]\d+)?$/.test(t)) t = "'" + t; // cegah injeksi rumus di Excel
   return /[",\n\r;]/.test(t) ? '"' + t.replace(/"/g, '""') + '"' : t;
 };
-admin.get('/report.csv', (req, res) => {
-  const r = reportQuery(req.query);
-  const type = req.query.jenis === 'item' ? 'item' : 'pesanan';
+function buildCsv(q) {
+  const r = reportQuery(q);
+  const type = q.jenis === 'item' ? 'item' : 'pesanan';
   const stamp = t => { const d = new Date(Date.parse(t) + r.tz * 60000).toISOString(); return [d.slice(0, 10), d.slice(11, 16)]; };
   const rows = [];
   if (type === 'pesanan') {
-    rows.push(['Tanggal', 'Jam', 'Kode', 'Cabang', 'Meja', 'Pemesan', 'Status', 'Item', 'Subtotal', 'Pajak', 'Total', 'Diskon', 'Kode promo']);
+    rows.push(['Tanggal', 'Jam', 'Kode', 'Cabang', 'Meja', 'Pemesan', 'Status', 'Item', 'Subtotal', 'Pajak', 'Total', 'Diskon', 'Kode promo', 'Tipe', 'Ongkir']);
     for (const o of r.list) {
       const [d, h] = stamp((o.payment && o.payment.paidAt) || o.createdAt);
       const itemTxt = o.items.map(i => `${i.qty}x ${i.name}${i.options && i.options.length ? ' (' + i.options.map(x => x.name).join(', ') + ')' : ''}`).join('; ');
-      rows.push([d, h, o.id, o.branch ? o.branch.name : '', o.customer.table, o.customer.name, o.status, itemTxt, o.subtotal, o.tax, o.total, o.discount || 0, o.promo ? o.promo.code : '']);
+      rows.push([d, h, o.id, o.branch ? o.branch.name : '', o.customer.table, o.customer.name, o.status, itemTxt, o.subtotal, o.tax, o.total, o.discount || 0, o.promo ? o.promo.code : '', o.type || 'dine', o.fee || 0]);
     }
   } else {
     rows.push(['Tanggal', 'Kode', 'Cabang', 'Menu', 'Pilihan', 'Jumlah', 'Harga satuan', 'Subtotal', 'Catatan']);
@@ -1263,11 +1371,40 @@ admin.get('/report.csv', (req, res) => {
     }
   }
   const body = '﻿' + rows.map(r2 => r2.map(csvCell).join(',')).join('\r\n') + '\r\n';
-  res.set({ 'Content-Type': 'text/csv; charset=utf-8', 'Content-Disposition': `attachment; filename="penjualan-${type}-${r.code}-${r.from}_${r.to}.csv"`, 'Cache-Control': 'no-store' });
-  res.send(body);
+  return { name: `penjualan-${type}-${r.code}-${r.from}_${r.to}.csv`, body };
+}
+admin.get('/report.csv', (req, res) => {
+  const f = buildCsv(req.query);
+  res.set({ 'Content-Type': 'text/csv; charset=utf-8', 'Content-Disposition': `attachment; filename="${f.name}"`, 'Cache-Control': 'no-store' });
+  res.send(f.body);
+});
+
+
+// ---- Cadangan ke penyimpanan luar ----
+const cloudLib = require('./lib/cloud');
+// Tanggal setempat -> selisih menit terhadap UTC, untuk laporan harian terjadwal.
+function tzOffsetMin() { const n = schedule.nowIn(tzOf()); const loc = Date.parse(n.date + 'T' + n.hm + ':00Z'); return Math.round((loc - Math.floor(Date.now() / 60000) * 60000) / 60000); }
+const cloud = cloudLib.start({ db, csvFor: day => ['pesanan', 'item'].map(jenis => buildCsv({ from: day, to: day, cabang: 'all', jenis, tz: String(tzOffsetMin()) })) });
+admin.get('/cloud', (req, res) => res.json(cloudLib.view(db.settings.cloud)));
+admin.put('/cloud', limiter(20, 10 * 60000), (req, res) => {
+  const r = cloudLib.clean(req.body || {}, db.settings.cloud);
+  if (r.error) return res.status(400).json({ error: r.error });
+  db.settings.cloud = r.value;
+  audit(req.user, 'cloud_atur', `Cadangan luar ${r.value.on ? 'aktif' : 'nonaktif'} (${r.value.kind})`);
+  db.save();
+  res.json(cloudLib.view(r.value));
+});
+admin.post('/cloud/run', limiter(6, 10 * 60000), async (req, res) => {
+  try {
+    const r = await cloud.run('manual');
+    audit(req.user, 'cloud_kirim', r.ok ? `Terkirim: ${r.files.length} berkas` : `Gagal: ${r.error}`.slice(0, 120));
+    db.save();
+    res.status(r.ok ? 200 : 502).json({ ...r, ...(r.ok ? {} : { error: r.error }) });
+  } catch (e) { res.status(409).json({ error: e.message }); }
 });
 
 mountExtras({ app, admin, db, bus, audit, limiter, str, findBranch, inScope, rpFmt, ratePerMin: ORDER_RATE });
+require('./lib/resv')({ app, admin, db, bus, audit, limiter, str, findBranch, inScope, ratePerMin: ORDER_RATE });
 app.use('/api/admin', admin);
 
 // ---------- Layar dapur ----------
@@ -1284,7 +1421,7 @@ const kitchen = express.Router();
 kitchen.use(kitchenAuth);
 const kitchenOrder = o => ({
   id: o.id, code: o.id.slice(-6), status: o.status, createdAt: o.createdAt, paidAt: (o.payment && o.payment.paidAt) || o.createdAt,
-  table: o.customer.table || '', name: o.customer.name || '',
+  table: o.customer.table || '', name: o.customer.name || '', type: o.type || 'dine',
   branch: o.branch ? { code: o.branch.code, name: o.branch.name } : null,
   items: o.items.map(i => ({ qty: i.qty, name: i.name, options: (i.options || []).map(x => x.name), note: i.note || '' }))
 });

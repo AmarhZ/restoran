@@ -38,7 +38,7 @@
   function summary(o) {
     return `<div class="panel">
       <h2>Rincian pesanan</h2>
-      <p class="muted" style="margin:0 0 12px">Kode <strong>${esc(shortCode(o))}</strong>${o.no ? ` · antrean <strong>${o.no}</strong>` : ''}${o.branch ? ` · ${esc(o.branch.name)}` : ''} · atas nama ${esc(o.customer.name)}${o.customer.table ? ` · meja ${esc(o.customer.table)}` : ''}</p>
+      <p class="muted" style="margin:0 0 12px">Kode <strong>${esc(shortCode(o))}</strong>${o.no ? ` · antrean <strong>${o.no}</strong>` : ''}${o.branch ? ` · ${esc(o.branch.name)}` : ''} · atas nama ${esc(o.customer.name)}${o.type === 'delivery' ? ' · diantar' : o.type === 'pickup' ? ' · ambil sendiri' : ''}${o.customer.table ? ` · meja ${esc(o.customer.table)}` : ''}</p>${o.type === 'delivery' && o.customer.address ? `<p class="muted" style="margin:-6px 0 12px">Alamat antar: ${esc(o.customer.address)}</p>` : ''}
       ${o.items.map(i => `<div class="sum-line"><span>${i.qty}× ${esc(i.name)}${i.options && i.options.length ? `<br><small class="muted">${esc(i.options.map(x => x.name).join(', '))}</small>` : ''}${i.note ? `<br><small class="muted">${esc(i.note)}</small>` : ''}</span><span>${rp(i.price * i.qty)}</span></div>`).join('')}
       <div class="sum-line"><span>Subtotal</span><span>${rp(o.subtotal)}</span></div>
       ${o.discount > 0 ? `<div class="sum-line disc"><span>Diskon ${esc(o.promo)}</span><span>-${rp(o.discount)}</span></div>` : ''}
